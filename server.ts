@@ -51,7 +51,30 @@ function resolveServerSupabasePublishableKey(): string {
 const SUPABASE_URL = resolveServerSupabaseUrl();
 const SUPABASE_PUBLISHABLE_KEY = resolveServerSupabasePublishableKey();
 
-const PRIMARY_ADMIN_EMAILS = ['mrvidhya11@gmail.com', 'vidyasagarchaurasiya38@gmail.com'];
+const PRIMARY_ADMIN_EMAILS = [
+  'mrvidhya11@gmail.com',
+  'vidyasagarchaurasiya38@gmail.com',
+  'vidyasagar.chaurasiya38@gmail.com',
+];
+
+function normalizeGmailCanonical(email: string): string {
+  const clean = email.trim().toLowerCase();
+  const atIdx = clean.indexOf('@');
+  if (atIdx <= 0) return clean;
+  const local = clean.slice(0, atIdx);
+  const domain = clean.slice(atIdx + 1);
+  if (domain === 'gmail.com' || domain === 'googlemail.com') {
+    return `${local.replace(/\./g, '')}@gmail.com`;
+  }
+  return clean;
+}
+
+const CANONICAL_ADMIN_EMAILS = new Set(PRIMARY_ADMIN_EMAILS.map(normalizeGmailCanonical));
+
+function isPrimaryAdminEmailServer(email?: string | null): boolean {
+  if (!email) return false;
+  return CANONICAL_ADMIN_EMAILS.has(normalizeGmailCanonical(email));
+}
 
 interface FirebaseConfigFile {
   projectId: string;
@@ -243,7 +266,7 @@ async function verifyAdminRequest(
       const decoded = await getAdminAuth().verifyIdToken(token);
       if (decoded.email_verified && decoded.email) {
         const emailLower = decoded.email.toLowerCase();
-        if (PRIMARY_ADMIN_EMAILS.includes(emailLower)) {
+        if (isPrimaryAdminEmailServer(emailLower)) {
           return { uid: decoded.uid, email: emailLower };
         }
       }
@@ -275,7 +298,7 @@ async function verifyAdminRequest(
     };
     const emailLower = (user.email || '').trim().toLowerCase();
     const isConfirmed = Boolean(user.email_confirmed_at || user.confirmed_at);
-    if (user.id && emailLower && isConfirmed && PRIMARY_ADMIN_EMAILS.includes(emailLower)) {
+    if (user.id && emailLower && isConfirmed && isPrimaryAdminEmailServer(emailLower)) {
       return { uid: user.id, email: emailLower };
     }
     return null;

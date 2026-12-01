@@ -26,6 +26,7 @@ service cloud.firestore {
       return isSignedIn() && (
         request.auth.token.email == 'mrvidhya11@gmail.com'
         || request.auth.token.email == 'vidyasagarchaurasiya38@gmail.com'
+        || request.auth.token.email == 'vidyasagar.chaurasiya38@gmail.com'
       );
     }
 

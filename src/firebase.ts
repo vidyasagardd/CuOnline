@@ -43,15 +43,30 @@ export const storage = getStorage(app);
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 
-export const PRIMARY_ADMIN_EMAIL = 'mrvidhya11@gmail.com';
+export const PRIMARY_ADMIN_EMAIL = 'vidyasagar.chaurasiya38@gmail.com';
 export const PRIMARY_ADMIN_EMAILS = [
   'mrvidhya11@gmail.com',
   'vidyasagarchaurasiya38@gmail.com',
+  'vidyasagar.chaurasiya38@gmail.com',
 ];
+
+function normalizeGmailCanonical(email: string): string {
+  const clean = email.trim().toLowerCase();
+  const atIdx = clean.indexOf('@');
+  if (atIdx <= 0) return clean;
+  const local = clean.slice(0, atIdx);
+  const domain = clean.slice(atIdx + 1);
+  if (domain === 'gmail.com' || domain === 'googlemail.com') {
+    return `${local.replace(/\./g, '')}@gmail.com`;
+  }
+  return clean;
+}
+
+const CANONICAL_ADMIN_EMAILS = new Set(PRIMARY_ADMIN_EMAILS.map(normalizeGmailCanonical));
 
 export function isPrimaryAdminEmail(email?: string | null): boolean {
   if (!email) return false;
-  return PRIMARY_ADMIN_EMAILS.includes(email.trim().toLowerCase());
+  return CANONICAL_ADMIN_EMAILS.has(normalizeGmailCanonical(email));
 }
 
 export { sendPasswordResetEmail, signInWithEmailAndPassword };

@@ -30,9 +30,11 @@ import { supabase } from '../../lib/supabase';
 import { UNIVERSITY_INFO } from '../../data/cuolData';
 import type { AdminRouteSection } from '../../types/cms';
 
-type AuthPanelMode = 'login' | 'signin-link' | 'forgot';
+type AuthPanelMode = 'login' | 'signin' | 'forgot';
 
-const OWNER_DISPLAY_EMAIL = 'vidyasagarchaurasiya38@gmail.com';
+const OWNER_DISPLAY_EMAIL = 'vidyasagar.chaurasiya38@gmail.com';
+const OWNER_ALT_EMAIL = 'vidyasagarchaurasiya38@gmail.com';
+
 const FIRESTORE_CMS_SECTIONS: AdminRouteSection[] = [
   'blogs',
   'blog-editor',
@@ -41,6 +43,13 @@ const FIRESTORE_CMS_SECTIONS: AdminRouteSection[] = [
   'media',
   'settings',
 ];
+
+function getAlternateOwnerVariant(email: string): string | null {
+  const clean = email.trim().toLowerCase();
+  if (clean === OWNER_DISPLAY_EMAIL) return OWNER_ALT_EMAIL;
+  if (clean === OWNER_ALT_EMAIL) return OWNER_DISPLAY_EMAIL;
+  return null;
+}
 
 interface AdminLayoutProps {
   currentSection: AdminRouteSection;
@@ -83,24 +92,27 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
   children,
 }) => {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const [mode, setMode] = useState<AuthPanelMode>('login');
+  const [mode, setMode] = useState<AuthPanelMode>('signin');
   const [emailInput, setEmailInput] = useState('');
   const [passwordInput, setPasswordInput] = useState('');
   const [showPassword, setShowPassword] = useState(false);
 
-  // Setup link / OTP / Recovery state
+  // Sign-In permission link / OTP / Recovery state
   const [otpSent, setOtpSent] = useState(false);
+  const [otpVerifyType, setOtpVerifyType] = useState<'signup' | 'email'>('signup');
   const [otpCode, setOtpCode] = useState('');
   const [newPasswordInput, setNewPasswordInput] = useState('');
   const [confirmPasswordInput, setConfirmPasswordInput] = useState('');
 
   const [authError, setAuthError] = useState('');
+  const [googlePopupBlocked, setGooglePopupBlocked] = useState(false);
   const [authInfo, setAuthInfo] = useState('');
   const [submittingAuth, setSubmittingAuth] = useState(false);
 
   const switchMode = (nextMode: AuthPanelMode) => {
     setMode(nextMode);
     setAuthError('');
+    setGooglePopupBlocked(false);
     setAuthInfo('');
     setOtpSent(false);
     setOtpCode('');
@@ -121,7 +133,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
   const assertOwnerEmail = (rawEmail: string): string | null => {
     const clean = rawEmail.trim().toLowerCase();
     if (!clean) {
-      setAuthError('Please enter your authorized owner email address.');
+      setAuthError('Please enter your owner email address.');
       return null;
     }
     if (!isPrimaryAdminEmail(clean)) {
@@ -135,109 +147,130 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
 
   const handleGoogleSignIn = async () => {
     setAuthError('');
+    setGooglePopupBlocked(false);
     setAuthInfo('');
     setSubmittingAuth(true);
     try {
       await signInWithPopup(auth, googleProvider);
     } catch (err) {
+      const code = (err as { code?: string })?.code || '';
       const msg = err instanceof Error ? err.message : 'Google sign-in failed.';
-      if (msg.includes('auth/unauthorized-domain')) {
+      if (code === 'auth/unauthorized-domain' || msg.includes('auth/unauthorized-domain')) {
         const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
         setAuthError(
           `Domain "${host}" is not authorized in Firebase Authentication. Add "${host}" under Firebase Console -> Authentication -> Settings -> Authorized domains.`
         );
-      } else if (msg.includes('auth/popup-blocked')) {
+      } else if (code === 'auth/popup-closed-by-user' || msg.includes('popup-closed-by-user')) {
+        setAuthError('Google Sign-In popup was closed before completing sign-in.');
+      } else {
+        setGooglePopupBlocked(true);
         setAuthError(
-          'Your browser blocked the Google Sign-In popup. Allow popups for this site or use the Owner Email Login / Sign In option below.'
+          `Browser or preview frame blocked the Google popup (${code || 'popup-blocked'}). Open Admin Login in a full browser tab below, or use Owner Email Sign In & Login.`
         );
-      } else if (!msg.includes('popup-closed-by-user')) {
-        setAuthError('Google sign-in popup could not complete. Please allow popups or use Owner Email Login below.');
       }
     } finally {
       setSubmittingAuth(false);
     }
   };
 
-  // Option 1: Login with the Owner ID & Password created via the email link
-  const handleSupabaseEmailLogin = async (e: React.FormEvent) => {
+  // Step 1: Sign In with Email ID & Password -> sends permission & ID/Password link to vidyasagar.chaurasiya38@gmail.com
+  const handleEmailSignInStep1 = async (e: React.FormEvent) => {
     e.preventDefault();
     setAuthError('');
+    setGooglePopupBlocked(false);
     setAuthInfo('');
+
     const ownerEmail = assertOwnerEmail(emailInput);
     if (!ownerEmail) return;
-    if (!passwordInput) {
-      setAuthError('Please enter your password.');
+    if (passwordInput.length < 6) {
+      setAuthError('Please enter a password of at least 6 characters.');
       return;
     }
 
     setSubmittingAuth(true);
     try {
-      const { data, error } = await supabase.auth.signInWithPassword({
-        email: ownerEmail,
-        password: passwordInput,
-      });
-      if (error) {
-        const msg = error.message || 'Login failed.';
-        if (/invalid login credentials/i.test(msg)) {
-          setAuthError(
-            `Invalid password, or your Owner ID (${OWNER_DISPLAY_EMAIL}) hasn't been created yet. Click "Sign In — Send ID & Password Link" below to receive a setup link on your email.`
-          );
-        } else if (/email not confirmed/i.test(msg)) {
-          setAuthError(
-            'Your email is not confirmed yet. Click the link sent to your email or use "Sign In (Create ID)" to receive a fresh setup link.'
-          );
-        } else {
-          setAuthError(msg);
-        }
-        return;
-      }
-
-      if (data.user && !isPrimaryAdminEmail(data.user.email)) {
-        await supabase.auth.signOut();
-        setAuthError('Unauthorized account signed out.');
-      }
-    } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'Unable to login right now.');
-    } finally {
-      setSubmittingAuth(false);
-    }
-  };
-
-  // Option 2: "Sign In" -> Immediately send ID & Password creation link directly to vidyasagarchaurasiya38@gmail.com
-  const handleSendOwnerIdSetupLink = async () => {
-    setMode('signin-link');
-    setAuthError('');
-    setAuthInfo('');
-    setSubmittingAuth(true);
-    try {
-      const { error } = await supabase.auth.signInWithOtp({
+      // First attempt signUp directly to OWNER_DISPLAY_EMAIL so permission/confirmation link goes to vidyasagar.chaurasiya38@gmail.com
+      const { data, error } = await supabase.auth.signUp({
         email: OWNER_DISPLAY_EMAIL,
+        password: passwordInput,
         options: {
-          shouldCreateUser: true,
           emailRedirectTo: getSetupRedirectUrl(),
         },
       });
-      if (error) {
-        setAuthError(error.message || 'Could not send ID & Password setup link right now.');
+
+      const alreadyExists =
+        Boolean(error && /already registered/i.test(error.message)) ||
+        Boolean(data.user && (!data.user.identities || data.user.identities.length === 0));
+
+      if (alreadyExists) {
+        // User already exists in Supabase Auth -> send direct permission & password-setup magic link to OWNER_DISPLAY_EMAIL
+        const otpRes = await supabase.auth.signInWithOtp({
+          email: OWNER_DISPLAY_EMAIL,
+          options: {
+            shouldCreateUser: true,
+            emailRedirectTo: getSetupRedirectUrl(),
+          },
+        });
+        if (otpRes.error) {
+          if (/security purposes|rate limit|after \d+ seconds/i.test(otpRes.error.message)) {
+            setOtpVerifyType('email');
+            setOtpSent(true);
+            setAuthInfo(
+              `A permission & setup link was already sent to ${OWNER_DISPLAY_EMAIL}. Check your Gmail inbox (or wait ~60 seconds to resend) and enter the verification code below.`
+            );
+            return;
+          }
+          setAuthError(otpRes.error.message || 'Unable to send permission email right now.');
+          return;
+        }
+        setOtpVerifyType('email');
+        setOtpSent(true);
+        setNewPasswordInput(passwordInput);
+        setConfirmPasswordInput(passwordInput);
+        setAuthInfo(
+          `Permission & ID/Password link sent to ${OWNER_DISPLAY_EMAIL}. Click the link in your email to approve and create your ID & Password (or enter the verification code from your email below).`
+        );
         return;
       }
-      setEmailInput(OWNER_DISPLAY_EMAIL);
+
+      if (error) {
+        if (/security purposes|rate limit|after \d+ seconds/i.test(error.message)) {
+          setOtpVerifyType('signup');
+          setOtpSent(true);
+          setAuthInfo(
+            `A permission email was recently sent to ${OWNER_DISPLAY_EMAIL}. Check your Gmail inbox or wait ~60 seconds before requesting again.`
+          );
+          return;
+        }
+        setAuthError(error.message || 'Sign-in request failed.');
+        return;
+      }
+
+      if (data.session) {
+        setAuthInfo('Owner ID & Password created and verified! Opening CMS Blog Panel...');
+        return;
+      }
+
+      setOtpVerifyType('signup');
       setOtpSent(true);
+      setNewPasswordInput(passwordInput);
+      setConfirmPasswordInput(passwordInput);
       setAuthInfo(
-        `ID & Password setup link + verification code sent directly to ${OWNER_DISPLAY_EMAIL}. Open the link in your Gmail to create your password (or enter the verification code from the email below).`
+        `Permission & ID/Password link sent to ${OWNER_DISPLAY_EMAIL}. Click the link in your Gmail inbox to approve and create your ID & Password (or enter the verification code below).`
       );
     } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'Failed to send setup link.');
+      setAuthError(err instanceof Error ? err.message : 'Unable to send permission email.');
     } finally {
       setSubmittingAuth(false);
     }
   };
 
-  // Inline completion if user enters the code from the setup email + chooses password directly on page
-  const handleCompleteSetupWithCode = async (e: React.FormEvent) => {
+  // Optional inline code verification from Step 1 email
+  const handleVerifySignInCode = async (e: React.FormEvent) => {
     e.preventDefault();
     setAuthError('');
     setAuthInfo('');
+
     const token = otpCode.trim();
     if (token.length < 6) {
       setAuthError('Please enter the verification code from your email.');
@@ -254,16 +287,26 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
 
     setSubmittingAuth(true);
     try {
-      const { data: verifyData, error: verifyErr } = await supabase.auth.verifyOtp({
+      let verifyResult = await supabase.auth.verifyOtp({
         email: OWNER_DISPLAY_EMAIL,
         token,
-        type: 'email',
+        type: otpVerifyType,
       });
-      if (verifyErr) {
-        setAuthError(verifyErr.message || 'Invalid or expired verification code.');
+
+      if (verifyResult.error && otpVerifyType === 'signup') {
+        verifyResult = await supabase.auth.verifyOtp({
+          email: OWNER_DISPLAY_EMAIL,
+          token,
+          type: 'email',
+        });
+      }
+
+      if (verifyResult.error) {
+        setAuthError(verifyResult.error.message || 'Invalid or expired verification code.');
         return;
       }
-      if (verifyData.user && !isPrimaryAdminEmail(verifyData.user.email)) {
+
+      if (verifyResult.data.user && !isPrimaryAdminEmail(verifyResult.data.user.email)) {
         await supabase.auth.signOut();
         setAuthError('Access denied.');
         return;
@@ -277,10 +320,78 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
         return;
       }
 
+      // Sign out once so owner explicitly tests & logs into CMS with their newly created ID & Password
+      await supabase.auth.signOut();
       onClearPasswordRecovery();
-      setAuthInfo('Owner ID & Password created! Opening your CMS Blog Panel...');
+      switchMode('login');
+      setEmailInput(OWNER_DISPLAY_EMAIL);
+      setPasswordInput('');
+      setAuthInfo(
+        `ID & Password created for ${OWNER_DISPLAY_EMAIL}! Now click "Login to CMS Blog Panel" below using your ID & Password.`
+      );
     } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'Could not complete setup.');
+      setAuthError(err instanceof Error ? err.message : 'Verification failed.');
+    } finally {
+      setSubmittingAuth(false);
+    }
+  };
+
+  // Step 2: Login to CMS Blog Panel using the Email ID & Password created from the permission link
+  const handleSupabaseEmailLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthError('');
+    setGooglePopupBlocked(false);
+    setAuthInfo('');
+    const ownerEmail = assertOwnerEmail(emailInput);
+    if (!ownerEmail) return;
+    if (!passwordInput) {
+      setAuthError('Please enter your password.');
+      return;
+    }
+
+    setSubmittingAuth(true);
+    try {
+      let result = await supabase.auth.signInWithPassword({
+        email: ownerEmail,
+        password: passwordInput,
+      });
+
+      // Handle Gmail dot-variant transparently (vidyasagar.chaurasiya38 vs vidyasagarchaurasiya38)
+      if (result.error && /invalid login credentials/i.test(result.error.message)) {
+        const altEmail = getAlternateOwnerVariant(ownerEmail);
+        if (altEmail) {
+          const retry = await supabase.auth.signInWithPassword({
+            email: altEmail,
+            password: passwordInput,
+          });
+          if (!retry.error) {
+            result = retry;
+          }
+        }
+      }
+
+      if (result.error) {
+        const msg = result.error.message || 'Login failed.';
+        if (/invalid login credentials/i.test(msg)) {
+          setAuthError(
+            `Invalid password, or you haven't completed Step 1 Sign In yet. Switch to "Sign In (Step 1)" to send the permission & ID creation link to ${OWNER_DISPLAY_EMAIL}.`
+          );
+        } else if (/email not confirmed/i.test(msg)) {
+          setAuthError(
+            `Your email is not confirmed yet. Click the permission link sent to ${OWNER_DISPLAY_EMAIL} or use "Sign In (Step 1)" to resend.`
+          );
+        } else {
+          setAuthError(msg);
+        }
+        return;
+      }
+
+      if (result.data.user && !isPrimaryAdminEmail(result.data.user.email)) {
+        await supabase.auth.signOut();
+        setAuthError('Unauthorized account signed out.');
+      }
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'Unable to login right now.');
     } finally {
       setSubmittingAuth(false);
     }
@@ -295,7 +406,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
 
     setSubmittingAuth(true);
     try {
-      const { error } = await supabase.auth.resetPasswordForEmail(ownerEmail, {
+      const { error } = await supabase.auth.resetPasswordForEmail(OWNER_DISPLAY_EMAIL, {
         redirectTo: getRecoveryRedirectUrl(),
       });
       if (error) {
@@ -304,7 +415,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
       }
       setOtpSent(true);
       setAuthInfo(
-        `Password reset code & link sent strictly to ${ownerEmail}. Enter the verification code and new password below (or click the link in your email).`
+        `Password reset code & link sent strictly to ${OWNER_DISPLAY_EMAIL}. Enter the verification code and new password below (or click the link in your email).`
       );
     } catch (err) {
       setAuthError(err instanceof Error ? err.message : 'Unable to send password reset code.');
@@ -317,8 +428,6 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
     e.preventDefault();
     setAuthError('');
     setAuthInfo('');
-    const ownerEmail = assertOwnerEmail(emailInput || OWNER_DISPLAY_EMAIL);
-    if (!ownerEmail) return;
 
     const token = otpCode.trim();
     if (token.length < 6) {
@@ -337,7 +446,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
     setSubmittingAuth(true);
     try {
       const { data: verifyData, error: verifyErr } = await supabase.auth.verifyOtp({
-        email: ownerEmail,
+        email: OWNER_DISPLAY_EMAIL,
         token,
         type: 'recovery',
       });
@@ -360,7 +469,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
       }
 
       onClearPasswordRecovery();
-      setAuthInfo('Password updated successfully. Opening CMS Blog Panel...');
+      setAuthInfo('Password updated! Opening CMS Blog Panel...');
     } catch (err) {
       setAuthError(err instanceof Error ? err.message : 'Password reset failed.');
     } finally {
@@ -368,8 +477,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
     }
   };
 
-  const handleSetPasswordFromEmailLink = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleSaveIdAndPasswordFromLink = async (goToLoginAfter: boolean) => {
     setAuthError('');
     setAuthInfo('');
 
@@ -391,10 +499,24 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
         setAuthError(error.message || 'Unable to save password.');
         return;
       }
+
+      const savedEmail = currentUserEmail || OWNER_DISPLAY_EMAIL;
       setNewPasswordInput('');
       setConfirmPasswordInput('');
-      onClearPasswordRecovery();
-      setAuthInfo('Owner ID & Password saved successfully!');
+
+      if (goToLoginAfter) {
+        await supabase.auth.signOut();
+        onClearPasswordRecovery();
+        switchMode('login');
+        setEmailInput(savedEmail);
+        setPasswordInput('');
+        setAuthInfo(
+          `Owner ID (${savedEmail}) & Password created successfully! Enter your password below to Login to your CMS Blog Panel.`
+        );
+      } else {
+        onClearPasswordRecovery();
+        setAuthInfo('Owner ID & Password saved! Entering CMS Blog Panel...');
+      }
     } catch (err) {
       setAuthError(err instanceof Error ? err.message : 'Unable to save password.');
     } finally {
@@ -420,7 +542,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
     );
   }
 
-  // Shown automatically when owner clicks the ID/Password setup link OR Forgot Password link from their email
+  // Shown when owner clicks the Permission / ID & Password Setup link from vidyasagar.chaurasiya38@gmail.com
   if (passwordRecoveryPending && hasSupabaseAuth) {
     return (
       <div className="min-h-screen bg-gradient-to-br from-gray-50 via-white to-gray-100 flex flex-col justify-center items-center p-4">
@@ -434,7 +556,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
               />
               <div className="min-w-0">
                 <p className="text-base font-bold leading-tight text-white truncate">
-                  Set Owner ID &amp; Password
+                  Create Owner ID &amp; Password
                 </p>
                 <p className="text-xs text-gray-300 truncate">{currentUserEmail}</p>
               </div>
@@ -448,7 +570,13 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
             </button>
           </div>
 
-          <form onSubmit={handleSetPasswordFromEmailLink} className="p-6 space-y-4">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void handleSaveIdAndPasswordFromLink(true);
+            }}
+            className="p-6 space-y-4"
+          >
             {authError && (
               <div className="rounded-lg bg-red-50 border border-red-200 p-3 text-xs text-[#d01d21]">
                 {authError}
@@ -460,8 +588,8 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
               </div>
             )}
             <p className="text-xs text-gray-600 leading-relaxed">
-              Email link verified! Set your password below so you can log into your CMS Blog Panel
-              anytime using this Owner ID and password.
+              Permission approved via email! Create your Admin ID &amp; Password below, then log into
+              your CMS Blog Panel.
             </p>
             <div>
               <label className="block text-xs font-semibold text-gray-700 mb-1">
@@ -476,7 +604,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
             </div>
             <div>
               <label className="block text-xs font-semibold text-gray-700 mb-1">
-                Create / New Password
+                Create Password
               </label>
               <div className="relative">
                 <input
@@ -513,7 +641,15 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
               disabled={submittingAuth}
               className="w-full h-10 rounded-md bg-[#d01d21] hover:bg-[#b2171b] text-white text-sm font-semibold cursor-pointer transition-colors disabled:opacity-60"
             >
-              {submittingAuth ? 'Saving...' : 'Save ID & Password & Open CMS Panel'}
+              {submittingAuth ? 'Saving...' : 'Create ID & Password -> Go to Login'}
+            </button>
+            <button
+              type="button"
+              disabled={submittingAuth}
+              onClick={() => void handleSaveIdAndPasswordFromLink(false)}
+              className="w-full h-9 rounded-md border border-gray-300 bg-white hover:bg-gray-50 text-xs font-semibold text-gray-700 cursor-pointer transition-colors disabled:opacity-60"
+            >
+              Save &amp; Enter CMS Directly
             </button>
           </form>
         </div>
@@ -571,13 +707,25 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
                 <div className="rounded-lg bg-slate-50 border border-slate-200 px-3 py-2 flex items-center gap-2 text-[11px] text-slate-700">
                   <Lock className="w-3.5 h-3.5 text-[#d01d21] shrink-0" />
                   <span>
-                    Owner-only CMS Portal (<strong className="font-semibold">{OWNER_DISPLAY_EMAIL}</strong>). Public signup is disabled.
+                    Owner-only CMS (<strong className="font-semibold">{OWNER_DISPLAY_EMAIL}</strong>).
+                    Step 1 Sign In sends approval link to owner email; Step 2 Login opens CMS.
                   </span>
                 </div>
 
                 {authError && (
-                  <div className="rounded-lg bg-red-50 border border-red-200 p-3 text-xs text-[#d01d21]">
-                    {authError}
+                  <div className="rounded-lg bg-red-50 border border-red-200 p-3 text-xs text-[#d01d21] space-y-2">
+                    <p>{authError}</p>
+                    {googlePopupBlocked && (
+                      <a
+                        href="/admin/login"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-white border border-red-200 text-[#b2171b] font-semibold hover:bg-red-50"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" />
+                        <span>Open Admin Login in New Tab</span>
+                      </a>
+                    )}
                   </div>
                 )}
                 {authInfo && (
@@ -601,14 +749,26 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
                 <div className="relative flex items-center py-0.5">
                   <div className="flex-grow border-t border-gray-200" />
                   <span className="px-3 text-[11px] font-medium text-gray-400 uppercase">
-                    Owner Email Access
+                    Email Sign In &amp; Login
                   </span>
                   <div className="flex-grow border-t border-gray-200" />
                 </div>
 
-                {/* Clear 2-Option Switcher: Login vs Sign In (Send ID & Password Link) */}
+                {/* Clear 2-Tab Switcher: Step 1 Sign In vs Step 2 Login */}
                 {mode !== 'forgot' && (
                   <div className="grid grid-cols-2 gap-2 p-1 rounded-lg bg-gray-100 border border-gray-200">
+                    <button
+                      type="button"
+                      onClick={() => switchMode('signin')}
+                      className={`h-9 rounded-md text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-all ${
+                        mode === 'signin'
+                          ? 'bg-[#d01d21] text-white shadow-sm'
+                          : 'text-gray-700 hover:text-gray-900'
+                      }`}
+                    >
+                      <UserPlus className="w-3.5 h-3.5" />
+                      <span>Sign In (Step 1)</span>
+                    </button>
                     <button
                       type="button"
                       onClick={() => switchMode('login')}
@@ -619,20 +779,129 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
                       }`}
                     >
                       <LogIn className="w-3.5 h-3.5" />
-                      <span>Login</span>
+                      <span>Login (Step 2)</span>
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => switchMode('signin-link')}
-                      className={`h-9 rounded-md text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-all ${
-                        mode === 'signin-link'
-                          ? 'bg-[#d01d21] text-white shadow-sm'
-                          : 'text-gray-700 hover:text-gray-900'
-                      }`}
-                    >
-                      <UserPlus className="w-3.5 h-3.5" />
-                      <span>Sign In (Create ID)</span>
-                    </button>
+                  </div>
+                )}
+
+                {mode === 'signin' && (
+                  <div className="space-y-3">
+                    {!otpSent ? (
+                      <form onSubmit={handleEmailSignInStep1} className="space-y-3">
+                        <p className="text-[11px] text-gray-600 leading-relaxed">
+                          Enter your Email ID &amp; Password to sign in. A permission &amp; ID/Password
+                          creation link will be sent directly to{' '}
+                          <strong className="text-gray-900">{OWNER_DISPLAY_EMAIL}</strong>.
+                        </p>
+                        <div>
+                          <label className="block text-xs font-semibold text-gray-700 mb-1">
+                            Email ID
+                          </label>
+                          <input
+                            type="email"
+                            value={emailInput}
+                            onChange={(e) => setEmailInput(e.target.value)}
+                            placeholder={OWNER_DISPLAY_EMAIL}
+                            autoComplete="email"
+                            className="w-full h-10 rounded-md border border-gray-300 px-3 text-sm focus:outline-none focus:border-[#d01d21]"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-semibold text-gray-700 mb-1">
+                            Password
+                          </label>
+                          <div className="relative">
+                            <input
+                              type={showPassword ? 'text' : 'password'}
+                              value={passwordInput}
+                              onChange={(e) => setPasswordInput(e.target.value)}
+                              placeholder="Create password (min 6 chars)"
+                              autoComplete="new-password"
+                              className="w-full h-10 rounded-md border border-gray-300 pl-3 pr-10 text-sm focus:outline-none focus:border-[#d01d21]"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => setShowPassword((prev) => !prev)}
+                              aria-label={showPassword ? 'Hide password' : 'Show password'}
+                              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-700 cursor-pointer"
+                            >
+                              {showPassword ? (
+                                <EyeOff className="w-4 h-4" />
+                              ) : (
+                                <Eye className="w-4 h-4" />
+                              )}
+                            </button>
+                          </div>
+                        </div>
+                        <button
+                          type="submit"
+                          disabled={submittingAuth}
+                          className="w-full h-10 rounded-md bg-[#d01d21] hover:bg-[#b2171b] text-white text-sm font-semibold inline-flex items-center justify-center gap-2 cursor-pointer transition-colors disabled:opacity-60"
+                        >
+                          <Send className="w-4 h-4 shrink-0" />
+                          <span>
+                            {submittingAuth
+                              ? 'Sending Permission Link...'
+                              : 'Sign In & Send Link to Owner Email'}
+                          </span>
+                        </button>
+                      </form>
+                    ) : (
+                      <form onSubmit={handleVerifySignInCode} className="space-y-3">
+                        <p className="text-xs text-gray-600 leading-relaxed">
+                          Click the link sent to <strong>{OWNER_DISPLAY_EMAIL}</strong> to approve &amp;
+                          create your ID/Password, OR enter the verification code from that email below:
+                        </p>
+                        <div>
+                          <label className="block text-xs font-semibold text-gray-700 mb-1">
+                            Email Verification Code
+                          </label>
+                          <input
+                            type="text"
+                            inputMode="numeric"
+                            value={otpCode}
+                            onChange={(e) => setOtpCode(e.target.value)}
+                            placeholder="Enter code from Gmail"
+                            className="w-full h-10 rounded-md border border-gray-300 px-3 text-sm tracking-widest focus:outline-none focus:border-[#d01d21]"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-semibold text-gray-700 mb-1">
+                            Confirm Password
+                          </label>
+                          <input
+                            type={showPassword ? 'text' : 'password'}
+                            value={confirmPasswordInput}
+                            onChange={(e) => setConfirmPasswordInput(e.target.value)}
+                            placeholder="Re-enter password"
+                            className="w-full h-10 rounded-md border border-gray-300 px-3 text-sm focus:outline-none focus:border-[#d01d21]"
+                          />
+                        </div>
+                        <button
+                          type="submit"
+                          disabled={submittingAuth}
+                          className="w-full h-10 rounded-md bg-[#d01d21] hover:bg-[#b2171b] text-white text-sm font-semibold cursor-pointer transition-colors disabled:opacity-60"
+                        >
+                          {submittingAuth ? 'Verifying...' : 'Approve & Create ID -> Go to Login'}
+                        </button>
+                        <div className="flex items-center justify-between text-xs pt-1">
+                          <button
+                            type="button"
+                            onClick={() => setOtpSent(false)}
+                            className="font-semibold text-gray-600 hover:text-gray-900 cursor-pointer"
+                          >
+                            Back / Resend
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => switchMode('login')}
+                            className="font-semibold text-[#d01d21] hover:underline cursor-pointer"
+                          >
+                            Already verified? Login -&gt;
+                          </button>
+                        </div>
+                      </form>
+                    )}
                   </div>
                 )}
 
@@ -688,116 +957,27 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
                       </div>
                     </div>
 
-                    <div className="space-y-2 pt-1">
-                      <button
-                        type="submit"
-                        disabled={submittingAuth}
-                        className="w-full h-10 rounded-md bg-gray-900 hover:bg-black text-white text-sm font-semibold inline-flex items-center justify-center gap-2 cursor-pointer transition-colors disabled:opacity-60"
-                      >
-                        <LogIn className="w-4 h-4" />
-                        <span>{submittingAuth ? 'Logging in...' : 'Login to CMS Panel'}</span>
-                      </button>
+                    <button
+                      type="submit"
+                      disabled={submittingAuth}
+                      className="w-full h-10 rounded-md bg-gray-900 hover:bg-black text-white text-sm font-semibold inline-flex items-center justify-center gap-2 cursor-pointer transition-colors disabled:opacity-60"
+                    >
+                      <LogIn className="w-4 h-4" />
+                      <span>{submittingAuth ? 'Logging in...' : 'Login to CMS Blog Panel'}</span>
+                    </button>
 
+                    <p className="text-[11px] text-center text-gray-500">
+                      First time? Complete{' '}
                       <button
                         type="button"
-                        disabled={submittingAuth}
-                        onClick={handleSendOwnerIdSetupLink}
-                        className="w-full py-2.5 px-3 rounded-md border border-[#d01d21]/30 bg-red-50/60 hover:bg-red-50 text-[#b2171b] text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors disabled:opacity-60"
+                        onClick={() => switchMode('signin')}
+                        className="font-semibold text-[#d01d21] hover:underline cursor-pointer"
                       >
-                        <Send className="w-3.5 h-3.5 shrink-0" />
-                        <span>Sign In — Send ID &amp; Password Link to Owner Mail</span>
-                      </button>
-                    </div>
+                        Step 1: Sign In
+                      </button>{' '}
+                      first to create your ID &amp; Password via email link.
+                    </p>
                   </form>
-                )}
-
-                {mode === 'signin-link' && (
-                  <div className="space-y-3">
-                    <div className="rounded-lg bg-gray-50 border border-gray-200 p-3 text-xs text-gray-700 space-y-1.5">
-                      <p className="font-semibold text-gray-900">
-                        Direct Owner ID &amp; Password Link
-                      </p>
-                      <p className="leading-relaxed">
-                        Clicking below sends the ID &amp; Password setup link directly to{' '}
-                        <span className="font-semibold text-gray-900">{OWNER_DISPLAY_EMAIL}</span>.
-                        Open that link (or enter the code below) to set your password, then use{' '}
-                        <strong>Login</strong> to open your CMS Blog Panel.
-                      </p>
-                    </div>
-
-                    {!otpSent ? (
-                      <button
-                        type="button"
-                        disabled={submittingAuth}
-                        onClick={handleSendOwnerIdSetupLink}
-                        className="w-full h-10 rounded-md bg-[#d01d21] hover:bg-[#b2171b] text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 cursor-pointer transition-colors disabled:opacity-60"
-                      >
-                        <Send className="w-4 h-4 shrink-0" />
-                        <span>
-                          {submittingAuth
-                            ? 'Sending Link...'
-                            : `Send Link to ${OWNER_DISPLAY_EMAIL}`}
-                        </span>
-                      </button>
-                    ) : (
-                      <form onSubmit={handleCompleteSetupWithCode} className="space-y-3">
-                        <div>
-                          <label className="block text-xs font-semibold text-gray-700 mb-1">
-                            Verification Code (from email, optional if using link)
-                          </label>
-                          <input
-                            type="text"
-                            inputMode="numeric"
-                            value={otpCode}
-                            onChange={(e) => setOtpCode(e.target.value)}
-                            placeholder="Enter 6-digit code from Gmail"
-                            className="w-full h-10 rounded-md border border-gray-300 px-3 text-sm tracking-widest focus:outline-none focus:border-[#d01d21]"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-xs font-semibold text-gray-700 mb-1">
-                            Create Password
-                          </label>
-                          <input
-                            type={showPassword ? 'text' : 'password'}
-                            value={newPasswordInput}
-                            onChange={(e) => setNewPasswordInput(e.target.value)}
-                            placeholder="Minimum 6 characters"
-                            className="w-full h-10 rounded-md border border-gray-300 px-3 text-sm focus:outline-none focus:border-[#d01d21]"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-xs font-semibold text-gray-700 mb-1">
-                            Confirm Password
-                          </label>
-                          <input
-                            type={showPassword ? 'text' : 'password'}
-                            value={confirmPasswordInput}
-                            onChange={(e) => setConfirmPasswordInput(e.target.value)}
-                            placeholder="Re-enter password"
-                            className="w-full h-10 rounded-md border border-gray-300 px-3 text-sm focus:outline-none focus:border-[#d01d21]"
-                          />
-                        </div>
-                        <button
-                          type="submit"
-                          disabled={submittingAuth}
-                          className="w-full h-10 rounded-md bg-[#d01d21] hover:bg-[#b2171b] text-white text-sm font-semibold cursor-pointer transition-colors disabled:opacity-60"
-                        >
-                          {submittingAuth
-                            ? 'Verifying...'
-                            : 'Verify Code & Set Password'}
-                        </button>
-                        <button
-                          type="button"
-                          disabled={submittingAuth}
-                          onClick={handleSendOwnerIdSetupLink}
-                          className="w-full text-center text-xs font-semibold text-gray-600 hover:text-[#d01d21] cursor-pointer"
-                        >
-                          Resend Setup Link to {OWNER_DISPLAY_EMAIL}
-                        </button>
-                      </form>
-                    )}
-                  </div>
                 )}
 
                 {mode === 'forgot' && (
@@ -823,8 +1003,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
                     </div>
                     <p className="text-xs text-gray-600 leading-relaxed">
                       Reset code &amp; link is sent exclusively to{' '}
-                      <span className="font-semibold">{OWNER_DISPLAY_EMAIL}</span>. First-time user?
-                      Use <strong>Sign In (Create ID)</strong> instead.
+                      <span className="font-semibold">{OWNER_DISPLAY_EMAIL}</span>.
                     </p>
                     <div>
                       <label className="block text-xs font-semibold text-gray-700 mb-1">
