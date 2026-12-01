@@ -1,6 +1,7 @@
 import { useMemo, useRef, useState, type MouseEvent } from 'react';
 import { CheckCircle2, MessageSquareText, Send, Smartphone, X } from 'lucide-react';
 import { PROGRAMS_DATA } from '../data/cuolData';
+import { submitStudentLead } from '../services/leadsService';
 
 const CU_WHATSAPP_NUMBER = '916388603391';
 const CU_DISPLAY_PHONE = '+91 63886 03391';
@@ -32,6 +33,7 @@ function WhatsAppIcon({ className = 'w-6 h-6' }: { className?: string }) {
 export function FloatingContactWidget({ currentPageLabel }: FloatingContactWidgetProps) {
   const [chatOpen, setChatOpen] = useState(false);
   const [visitorName, setVisitorName] = useState('');
+  const [visitorPhone, setVisitorPhone] = useState('');
   const [selectedProgram, setSelectedProgram] = useState('');
   const [messageText, setMessageText] = useState('');
   const [validationError, setValidationError] = useState('');
@@ -52,6 +54,7 @@ export function FloatingContactWidget({ currentPageLabel }: FloatingContactWidge
 
   const formattedCustomMessage = useMemo(() => {
     const cleanName = visitorName.trim() || 'Website Visitor';
+    const cleanPhone = visitorPhone.replace(/\D/g, '').slice(0, 10);
     const cleanProgram = selectedProgram.trim() || 'General Enquiry';
     const cleanMsg = messageText.trim();
     const lines = [
@@ -59,11 +62,12 @@ export function FloatingContactWidget({ currentPageLabel }: FloatingContactWidge
       'University: Online Chandigarh University (CU)',
       `Source Page: ${currentPageLabel || pagePath}`,
       `Name: ${cleanName}`,
+      ...(cleanPhone ? [`Phone: ${cleanPhone}`] : []),
       `Program: ${cleanProgram}`,
       `Message: ${cleanMsg}`,
     ];
     return lines.join('\n');
-  }, [visitorName, selectedProgram, messageText, currentPageLabel, pagePath]);
+  }, [visitorName, visitorPhone, selectedProgram, messageText, currentPageLabel, pagePath]);
 
   const customWhatsAppUrl = useMemo(
     () => `https://wa.me/${CU_WHATSAPP_NUMBER}?text=${encodeURIComponent(formattedCustomMessage)}`,
@@ -84,6 +88,26 @@ export function FloatingContactWidget({ currentPageLabel }: FloatingContactWidge
     }
     setValidationError('');
     setSentNotice(channel);
+
+    const cleanPhone = visitorPhone.replace(/\D/g, '').slice(0, 10);
+    if (/^[6-9]\d{9}$/.test(cleanPhone)) {
+      const cleanName = visitorName.trim();
+      void submitStudentLead({
+        fullName: cleanName.length >= 2 ? cleanName : 'WhatsApp Visitor',
+        mobile: cleanPhone,
+        email: 'whatsapp-chat@onlinecu.in',
+        course: selectedProgram.trim() || 'General Enquiry',
+        consent: true,
+        sourceContext: {
+          sourceType: 'website',
+          sourcePage: pagePath,
+          formName:
+            channel === 'whatsapp' ? 'Floating WhatsApp Chat Widget' : 'Floating SMS Chat Widget',
+        },
+      }).catch(() => {
+        // Non-blocking background lead capture
+      });
+    }
   };
 
   return (
@@ -166,11 +190,21 @@ export function FloatingContactWidget({ currentPageLabel }: FloatingContactWidge
                     aria-label="Your Name"
                     className="w-full h-9 rounded-lg border border-gray-300 px-3 text-xs text-gray-900 placeholder:text-gray-400 focus:outline-none focus:border-[#d01d21]"
                   />
+                  <input
+                    type="tel"
+                    inputMode="numeric"
+                    maxLength={10}
+                    value={visitorPhone}
+                    onChange={(e) => setVisitorPhone(e.target.value.replace(/\D/g, '').slice(0, 10))}
+                    placeholder="Mobile No. (Optional)"
+                    aria-label="Mobile Number"
+                    className="w-full h-9 rounded-lg border border-gray-300 px-3 text-xs text-gray-900 placeholder:text-gray-400 focus:outline-none focus:border-[#d01d21]"
+                  />
                   <select
                     value={selectedProgram}
                     onChange={(e) => setSelectedProgram(e.target.value)}
                     aria-label="Select CU Program"
-                    className="w-full h-9 rounded-lg border border-gray-300 px-2.5 text-xs text-gray-800 bg-white focus:outline-none focus:border-[#d01d21]"
+                    className="sm:col-span-2 w-full h-9 rounded-lg border border-gray-300 px-2.5 text-xs text-gray-800 bg-white focus:outline-none focus:border-[#d01d21]"
                   >
                     <option value="">Select Program (Optional)</option>
                     {PROGRAMS_DATA.map((p) => (

@@ -9,7 +9,8 @@ function resolveValidSupabaseUrl(raw: unknown): string {
     try {
       const parsed = new URL(candidate);
       if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
-        return candidate.replace(/\/+$/, '');
+        const cleanPath = parsed.pathname.replace(/\/rest\/v1\/?$/i, '').replace(/\/+$/, '');
+        return `${parsed.origin}${cleanPath}`;
       }
     } catch {
       // Fall back to default URL below
@@ -32,13 +33,23 @@ function resolveValidPublishableKey(raw: unknown): string {
 
 export const SUPABASE_URL = resolveValidSupabaseUrl(import.meta.env.VITE_SUPABASE_URL);
 
-// Publishable / anon key only — safe for restricted public lead INSERTs.
+// Publishable / anon key only — safe for restricted public lead INSERTs & Supabase Auth.
 // NEVER place SUPABASE_SERVICE_ROLE_KEY in frontend code.
 export const SUPABASE_PUBLISHABLE_KEY = resolveValidPublishableKey(
   import.meta.env.VITE_SUPABASE_ANON_KEY
 );
 
+// Persistent client for Owner Admin Auth & password recovery URL handling
 export const supabase = createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, {
+  auth: {
+    persistSession: true,
+    autoRefreshToken: true,
+    detectSessionInUrl: true,
+  },
+});
+
+// Stateless client for anonymous public website/blog lead form inserts
+export const supabasePublicLeads = createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, {
   auth: {
     persistSession: false,
     autoRefreshToken: false,

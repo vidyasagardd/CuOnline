@@ -14,18 +14,42 @@ const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 3000;
 const DEFAULT_SUPABASE_URL = 'https://alczjjbvtiepelkttarr.supabase.co';
+const DEFAULT_SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_CMtwh5gv9WGvOSKlpUylcg_jlr52Rn9';
 
 function resolveServerSupabaseUrl(): string {
   for (const raw of [process.env.SUPABASE_URL, process.env.VITE_SUPABASE_URL]) {
     const candidate = (raw || '').trim();
     if (/^https?:\/\/[a-z0-9.-]+(?::\d+)?(?:\/.*)?$/i.test(candidate)) {
-      return candidate.replace(/\/+$/, '');
+      try {
+        const parsed = new URL(candidate);
+        if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+          const cleanPath = parsed.pathname.replace(/\/rest\/v1\/?$/i, '').replace(/\/+$/, '');
+          return `${parsed.origin}${cleanPath}`;
+        }
+      } catch {
+        // Ignore invalid URL and continue
+      }
     }
   }
   return DEFAULT_SUPABASE_URL;
 }
 
+function resolveServerSupabasePublishableKey(): string {
+  for (const raw of [process.env.SUPABASE_ANON_KEY, process.env.VITE_SUPABASE_ANON_KEY]) {
+    const candidate = (raw || '').trim();
+    if (
+      candidate.length >= 20 &&
+      (/^sb_publishable_[A-Za-z0-9_-]+$/.test(candidate) ||
+        /^eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(candidate))
+    ) {
+      return candidate;
+    }
+  }
+  return DEFAULT_SUPABASE_PUBLISHABLE_KEY;
+}
+
 const SUPABASE_URL = resolveServerSupabaseUrl();
+const SUPABASE_PUBLISHABLE_KEY = resolveServerSupabasePublishableKey();
 
 const PRIMARY_ADMIN_EMAILS = ['mrvidhya11@gmail.com', 'vidyasagarchaurasiya38@gmail.com'];
 
@@ -209,27 +233,50 @@ async function verifyAdminRequest(
 ): Promise<{ uid: string; email: string } | null> {
   const header = req.headers.authorization || '';
   const match = header.match(/^Bearer\s+(.+)$/i);
-  if (!match || !firebaseCfg) return null;
+  if (!match) return null;
+  const token = match[1].trim();
+  if (!token) return null;
 
-  try {
-    const decoded = await getAdminAuth().verifyIdToken(match[1]);
-    if (!decoded.email_verified || !decoded.email) return null;
-    const emailLower = decoded.email.toLowerCase();
-    if (PRIMARY_ADMIN_EMAILS.includes(emailLower)) {
-      return { uid: decoded.uid, email: emailLower };
+  // 1. Try Firebase ID token verification (owner-only)
+  if (firebaseCfg) {
+    try {
+      const decoded = await getAdminAuth().verifyIdToken(token);
+      if (decoded.email_verified && decoded.email) {
+        const emailLower = decoded.email.toLowerCase();
+        if (PRIMARY_ADMIN_EMAILS.includes(emailLower)) {
+          return { uid: decoded.uid, email: emailLower };
+        }
+      }
+    } catch {
+      // Not a valid Firebase ID token; fall through to Supabase Auth verification
     }
+  }
 
-    // Check /admins/{uid} via Firestore REST using caller's bearer token
-    const adminDocUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
-      firebaseCfg.projectId
-    )}/databases/${encodeURIComponent(firebaseCfg.firestoreDatabaseId)}/documents/admins/${encodeURIComponent(
-      decoded.uid
-    )}`;
-    const res = await fetch(adminDocUrl, {
-      headers: { Authorization: `Bearer ${match[1]}` },
+  // 2. Try Supabase Auth JWT verification via /auth/v1/user (owner-only)
+  try {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 4000);
+    const res = await fetch(`${SUPABASE_URL}/auth/v1/user`, {
+      method: 'GET',
+      headers: {
+        apikey: SUPABASE_PUBLISHABLE_KEY,
+        Authorization: `Bearer ${token}`,
+      },
+      signal: controller.signal,
     });
-    if (res.ok) {
-      return { uid: decoded.uid, email: emailLower };
+    clearTimeout(timeoutId);
+
+    if (!res.ok) return null;
+    const user = (await res.json()) as {
+      id?: string;
+      email?: string;
+      email_confirmed_at?: string | null;
+      confirmed_at?: string | null;
+    };
+    const emailLower = (user.email || '').trim().toLowerCase();
+    const isConfirmed = Boolean(user.email_confirmed_at || user.confirmed_at);
+    if (user.id && emailLower && isConfirmed && PRIMARY_ADMIN_EMAILS.includes(emailLower)) {
+      return { uid: user.id, email: emailLower };
     }
     return null;
   } catch {

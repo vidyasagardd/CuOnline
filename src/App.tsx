@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
 import { onAuthStateChanged, type User as FirebaseUser } from 'firebase/auth';
-import { doc, getDoc } from 'firebase/firestore';
+import type { User as SupabaseUser } from '@supabase/supabase-js';
 import {
   BadgeCheck,
   CalendarClock,
@@ -30,7 +30,8 @@ import {
   HeaderDetailItem,
   HeaderSectionId,
 } from './data/headerNavData';
-import { auth, db, isPrimaryAdminEmail } from './firebase';
+import { auth, isPrimaryAdminEmail } from './firebase';
+import { supabase } from './lib/supabase';
 import {
   DEFAULT_CMS_AUTHORS,
   DEFAULT_CMS_CATEGORIES,
@@ -197,10 +198,29 @@ export default function App() {
     initialRoute.adminEditBlogId
   );
 
-  // Firebase Auth & CMS state
-  const [currentUser, setCurrentUser] = useState<FirebaseUser | null>(null);
-  const [authReady, setAuthReady] = useState(false);
-  const [isAdmin, setIsAdmin] = useState(false);
+  // Firebase + Supabase Owner-Only Auth & CMS state
+  const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
+  const [supabaseUser, setSupabaseUser] = useState<SupabaseUser | null>(null);
+  const [firebaseAuthReady, setFirebaseAuthReady] = useState(false);
+  const [supabaseAuthReady, setSupabaseAuthReady] = useState(false);
+  const [passwordRecoveryPending, setPasswordRecoveryPending] = useState(false);
+
+  const authReady = firebaseAuthReady && supabaseAuthReady;
+  const hasFirebaseAuth = Boolean(
+    firebaseUser && firebaseUser.emailVerified && isPrimaryAdminEmail(firebaseUser.email)
+  );
+  const hasSupabaseAuth = Boolean(
+    supabaseUser &&
+      (supabaseUser.email_confirmed_at || supabaseUser.confirmed_at) &&
+      isPrimaryAdminEmail(supabaseUser.email)
+  );
+  const isAdmin = hasFirebaseAuth || hasSupabaseAuth;
+  const activeAdminEmail =
+    (hasFirebaseAuth
+      ? firebaseUser?.email
+      : hasSupabaseAuth
+        ? supabaseUser?.email
+        : firebaseUser?.email || supabaseUser?.email) || null;
 
   const [publicBlogs, setPublicBlogs] = useState<CmsBlogPost[]>(() =>
     BLOG_ARTICLES_LIST.map(mapDefaultArticleToCms)
@@ -240,28 +260,51 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    const unsub = onAuthStateChanged(auth, async (user) => {
-      setCurrentUser(user);
-      if (!user || !user.emailVerified) {
-        setIsAdmin(false);
-        setAuthReady(true);
-        return;
-      }
-      if (isPrimaryAdminEmail(user.email)) {
-        setIsAdmin(true);
-        setAuthReady(true);
-        return;
-      }
-      try {
-        const snap = await getDoc(doc(db, 'admins', user.uid));
-        setIsAdmin(snap.exists());
-      } catch {
-        setIsAdmin(false);
-      } finally {
-        setAuthReady(true);
-      }
+    const unsub = onAuthStateChanged(auth, (user) => {
+      setFirebaseUser(user);
+      setFirebaseAuthReady(true);
     });
     return () => unsub();
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+
+    const applySupabaseSession = (user: SupabaseUser | null) => {
+      if (!active) return;
+      if (user && !isPrimaryAdminEmail(user.email)) {
+        void supabase.auth.signOut();
+        setSupabaseUser(null);
+      } else {
+        setSupabaseUser(user);
+      }
+      setSupabaseAuthReady(true);
+    };
+
+    void supabase.auth
+      .getSession()
+      .then(({ data }) => {
+        applySupabaseSession(data.session?.user || null);
+      })
+      .catch(() => {
+        if (active) setSupabaseAuthReady(true);
+      });
+
+    const { data: listener } = supabase.auth.onAuthStateChange((event, session) => {
+      if (!active) return;
+      if (event === 'PASSWORD_RECOVERY') {
+        const email = session?.user?.email || '';
+        if (isPrimaryAdminEmail(email)) {
+          setPasswordRecoveryPending(true);
+        }
+      }
+      applySupabaseSession(session?.user || null);
+    });
+
+    return () => {
+      active = false;
+      listener.subscription.unsubscribe();
+    };
   }, []);
 
   // Subscribe to public CMS collections
@@ -284,16 +327,19 @@ export default function App() {
     };
   }, []);
 
-  // Subscribe to full admin CMS collections only when authenticated as verified admin
+  // Subscribe to full admin CMS collections only when authenticated via Firebase Owner session
   useEffect(() => {
-    if (!isAdmin) return;
+    if (!hasFirebaseAuth) {
+      setAdminBlogs(publicBlogs);
+      return;
+    }
     const unsubAllBlogs = subscribeAdminAllBlogs(setAdminBlogs);
     const unsubMedia = subscribeMediaLibrary(setMediaItems);
     return () => {
       unsubAllBlogs();
       unsubMedia();
     };
-  }, [isAdmin]);
+  }, [hasFirebaseAuth, publicBlogs]);
 
   useEffect(() => {
     const handleClickOutside = (e: MouseEvent) => {
@@ -537,9 +583,13 @@ export default function App() {
         }
         onNavigateSection={navigateAdminSection}
         onExitAdmin={() => navigateToPage('home')}
-        currentUser={currentUser}
+        currentUserEmail={activeAdminEmail}
+        hasFirebaseAuth={hasFirebaseAuth}
+        hasSupabaseAuth={hasSupabaseAuth}
         authReady={authReady}
         isAdmin={isAdmin}
+        passwordRecoveryPending={passwordRecoveryPending}
+        onClearPasswordRecovery={() => setPasswordRecoveryPending(false)}
       >
         {adminSection === 'dashboard' && (
           <AdminDashboard

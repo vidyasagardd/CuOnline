@@ -1,5 +1,5 @@
 import { auth } from '../firebase';
-import { supabase } from '../lib/supabase';
+import { supabase, supabasePublicLeads } from '../lib/supabase';
 import type { LeadRecord, LeadSourceContext, LeadStatusValue } from '../types/cms';
 
 export interface SubmitLeadInput {
@@ -21,6 +21,7 @@ export interface SubmitLeadResult {
 const UNIVERSITY_NAME = 'Online Chandigarh';
 const UNIVERSITY_SLUG = 'cu';
 const RECENT_SUBMISSIONS = new Map<string, number>();
+let detectedLegacyLeadsSchema = false;
 
 function getUtmParams(): { utm_source?: string; utm_medium?: string; utm_campaign?: string } {
   if (typeof window === 'undefined') return {};
@@ -139,8 +140,37 @@ export async function submitStudentLead(input: SubmitLeadInput): Promise<SubmitL
     message: summaryMessage.slice(0, 1500),
   };
 
+  const legacyPayload = {
+    name: cleanName,
+    email: cleanEmail,
+    phone: cleanMobile,
+    course: cleanCourse,
+    message: summaryMessage.slice(0, 1500),
+  };
+
+  if (detectedLegacyLeadsSchema) {
+    const legacyRes = await supabasePublicLeads
+      .from('leads')
+      .insert([legacyPayload])
+      .select('id')
+      .maybeSingle();
+
+    if (!legacyRes.error) {
+      recordSent();
+      return {
+        ok: true,
+        leadId: legacyRes.data?.id,
+        schemaMode: 'legacy',
+      };
+    }
+
+    throw new Error(
+      legacyRes.error.message || 'Unable to save your enquiry to Supabase right now.'
+    );
+  }
+
   // Attempt insert using full centralized schema first
-  const { data, error } = await supabase
+  const { data, error } = await supabasePublicLeads
     .from('leads')
     .insert([extendedPayload])
     .select('id')
@@ -166,15 +196,8 @@ export async function submitStudentLead(input: SubmitLeadInput): Promise<SubmitL
     /could not find the .* column/i.test(errMsg);
 
   if (isMissingColumnError) {
-    const legacyPayload = {
-      name: cleanName,
-      email: cleanEmail,
-      phone: cleanMobile,
-      course: cleanCourse,
-      message: summaryMessage.slice(0, 1500),
-    };
-
-    const legacyRes = await supabase
+    detectedLegacyLeadsSchema = true;
+    const legacyRes = await supabasePublicLeads
       .from('leads')
       .insert([legacyPayload])
       .select('id')
@@ -199,11 +222,16 @@ export async function submitStudentLead(input: SubmitLeadInput): Promise<SubmitL
 
 async function getAdminAuthHeader(): Promise<string> {
   const user = auth.currentUser;
-  if (!user) {
-    throw new Error('Admin sign-in is required to view or manage student leads.');
+  if (user) {
+    const token = await user.getIdToken();
+    return `Bearer ${token}`;
   }
-  const token = await user.getIdToken();
-  return `Bearer ${token}`;
+  const { data } = await supabase.auth.getSession();
+  const supaToken = data.session?.access_token;
+  if (supaToken) {
+    return `Bearer ${supaToken}`;
+  }
+  throw new Error('Admin sign-in is required to view or manage student leads.');
 }
 
 export interface FetchAdminLeadsParams {
