@@ -658,14 +658,24 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
                       </div>
                     </div>
 
-                    <button
-                      type="submit"
-                      disabled={submittingAuth}
-                      className="w-full h-10 rounded-md bg-gray-900 hover:bg-black text-white text-sm font-semibold inline-flex items-center justify-center gap-2 cursor-pointer transition-colors disabled:opacity-60"
-                    >
-                      <LogIn className="w-4 h-4" />
-                      <span>{submittingAuth ? 'Logging in...' : 'Login'}</span>
-                    </button>
+                    <div className="grid grid-cols-2 gap-2.5 pt-1">
+                      <button
+                        type="submit"
+                        disabled={submittingAuth}
+                        className="h-10 rounded-md bg-gray-900 hover:bg-black text-white text-sm font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors disabled:opacity-60"
+                      >
+                        <LogIn className="w-4 h-4" />
+                        <span>{submittingAuth ? 'Logging in...' : 'Login'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleSelectSignInOption}
+                        className="h-10 rounded-md border border-gray-300 bg-white hover:bg-gray-50 text-gray-800 text-sm font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                      >
+                        <UserPlus className="w-4 h-4" />
+                        <span>Sign In</span>
+                      </button>
+                    </div>
                   </form>
                 )}
 
@@ -735,14 +745,24 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
                       />
                     </div>
 
-                    <button
-                      type="submit"
-                      disabled={submittingAuth || sendingCode}
-                      className="w-full h-10 rounded-md bg-[#d01d21] hover:bg-[#b2171b] text-white text-sm font-semibold inline-flex items-center justify-center gap-2 cursor-pointer transition-colors disabled:opacity-60"
-                    >
-                      <UserPlus className="w-4 h-4" />
-                      <span>{submittingAuth ? 'Creating Account...' : 'Verify Code & Create User'}</span>
-                    </button>
+                    <div className="grid grid-cols-2 gap-2.5 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => switchMode('login')}
+                        className="h-10 rounded-md border border-gray-300 bg-white hover:bg-gray-50 text-gray-800 text-sm font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                      >
+                        <LogIn className="w-4 h-4" />
+                        <span>Login</span>
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={submittingAuth || sendingCode}
+                        className="h-10 rounded-md bg-[#d01d21] hover:bg-[#b2171b] text-white text-sm font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors disabled:opacity-60"
+                      >
+                        <UserPlus className="w-4 h-4" />
+                        <span>{submittingAuth ? 'Creating...' : 'Sign In'}</span>
+                      </button>
+                    </div>
                   </form>
                 )}
 
@@ -835,33 +855,6 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
                   </form>
                 )}
 
-                {/* Bottom Two Options: Login & Sign In */}
-                <div className="pt-3 border-t border-gray-100 grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => switchMode('login')}
-                    className={`h-9 rounded-md text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-all border ${
-                      mode === 'login'
-                        ? 'bg-gray-900 text-white border-gray-900 shadow-sm'
-                        : 'bg-white text-gray-700 border-gray-200 hover:bg-gray-50'
-                    }`}
-                  >
-                    <LogIn className="w-3.5 h-3.5" />
-                    <span>Login</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleSelectSignInOption}
-                    className={`h-9 rounded-md text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-all border ${
-                      mode === 'signin'
-                        ? 'bg-[#d01d21] text-white border-[#d01d21] shadow-sm'
-                        : 'bg-white text-gray-700 border-gray-200 hover:bg-gray-50'
-                    }`}
-                  >
-                    <UserPlus className="w-3.5 h-3.5" />
-                    <span>Sign In</span>
-                  </button>
-                </div>
               </>
             )}
           </div>
