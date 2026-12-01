@@ -1,0 +1,241 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isPrimaryOwner() {
+      return isSignedIn() && (
+        request.auth.token.email == 'mrvidhya11@gmail.com'
+        || request.auth.token.email == 'vidyasagarchaurasiya38@gmail.com'
+      );
+    }
+
+    function isAdmin() {
+      return isPrimaryOwner() || (isSignedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+    }
+
+    function isValidBlog(data) {
+      return data.keys().hasAll([
+          'title', 'category', 'status', 'date', 'readTime', 'author',
+          'authorUid', 'excerpt', 'paragraphs', 'keyTakeaways',
+          'recommendedProgram', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'title', 'slug', 'category', 'categoryId', 'categorySlug', 'tags',
+          'status', 'scheduledAt', 'publishedAt', 'date', 'readTime',
+          'author', 'authorId', 'authorUid', 'excerpt',
+          'featuredImage', 'featuredImageAlt', 'featuredImageTitle',
+          'contentHtml', 'paragraphs', 'keyTakeaways', 'faqs',
+          'recommendedProgram', 'courseCode', 'ctaEnabled', 'ctaText',
+          'metaTitle', 'metaDescription', 'focusKeyword', 'primaryKeyword',
+          'canonicalUrl', 'robotsMeta', 'ogTitle', 'ogDescription', 'ogImage',
+          'seoScore', 'createdAt', 'updatedAt'
+        ])
+        && data.title is string && data.title.size() >= 5 && data.title.size() <= 180
+        && (!('slug' in data) || (data.slug is string && data.slug.size() >= 1 && data.slug.size() <= 128 && data.slug.matches('^[a-zA-Z0-9_\\-]+$')))
+        && data.category is string && data.category.size() >= 2 && data.category.size() <= 80
+        && (!('categoryId' in data) || (data.categoryId is string && data.categoryId.size() <= 128))
+        && (!('categorySlug' in data) || (data.categorySlug is string && data.categorySlug.size() <= 128))
+        && (!('tags' in data) || (data.tags is list && data.tags.size() <= 15))
+        && data.status in ['published', 'draft', 'pending_review', 'scheduled']
+        && (!('scheduledAt' in data) || (data.scheduledAt is string && data.scheduledAt.size() <= 60))
+        && (!('publishedAt' in data) || (data.publishedAt is string && data.publishedAt.size() <= 60))
+        && data.date is string && data.date.size() >= 3 && data.date.size() <= 40
+        && data.readTime is string && data.readTime.size() >= 3 && data.readTime.size() <= 30
+        && data.author is string && data.author.size() >= 2 && data.author.size() <= 100
+        && (!('authorId' in data) || (data.authorId is string && data.authorId.size() <= 128))
+        && data.authorUid is string && data.authorUid.size() >= 1 && data.authorUid.size() <= 128 && data.authorUid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.excerpt is string && data.excerpt.size() >= 10 && data.excerpt.size() <= 500
+        && (!('featuredImage' in data) || (data.featuredImage is string && data.featuredImage.size() <= 250000))
+        && (!('featuredImageAlt' in data) || (data.featuredImageAlt is string && data.featuredImageAlt.size() <= 240))
+        && (!('featuredImageTitle' in data) || (data.featuredImageTitle is string && data.featuredImageTitle.size() <= 240))
+        && (!('contentHtml' in data) || (data.contentHtml is string && data.contentHtml.size() <= 120000))
+        && data.paragraphs is list && data.paragraphs.size() <= 50 && (data.paragraphs.size() == 0 || (data.paragraphs[0] is string && data.paragraphs[0].size() <= 8000))
+        && data.keyTakeaways is list && data.keyTakeaways.size() <= 15 && (data.keyTakeaways.size() == 0 || (data.keyTakeaways[0] is string && data.keyTakeaways[0].size() <= 300))
+        && (!('faqs' in data) || (data.faqs is list && data.faqs.size() <= 20))
+        && data.recommendedProgram is string && data.recommendedProgram.size() >= 2 && data.recommendedProgram.size() <= 120
+        && (!('courseCode' in data) || (data.courseCode is string && data.courseCode.size() <= 80 && data.courseCode.matches('^[a-zA-Z0-9_\\-]*$')))
+        && (!('ctaEnabled' in data) || data.ctaEnabled is bool)
+        && (!('ctaText' in data) || (data.ctaText is string && data.ctaText.size() <= 120))
+        && (!('metaTitle' in data) || (data.metaTitle is string && data.metaTitle.size() <= 160))
+        && (!('metaDescription' in data) || (data.metaDescription is string && data.metaDescription.size() <= 320))
+        && (!('focusKeyword' in data) || (data.focusKeyword is string && data.focusKeyword.size() <= 120))
+        && (!('primaryKeyword' in data) || (data.primaryKeyword is string && data.primaryKeyword.size() <= 120))
+        && (!('canonicalUrl' in data) || (data.canonicalUrl is string && data.canonicalUrl.size() <= 300))
+        && (!('robotsMeta' in data) || data.robotsMeta in ['index, follow', 'noindex, follow', 'noindex, nofollow'])
+        && (!('ogTitle' in data) || (data.ogTitle is string && data.ogTitle.size() <= 160))
+        && (!('ogDescription' in data) || (data.ogDescription is string && data.ogDescription.size() <= 320))
+        && (!('ogImage' in data) || (data.ogImage is string && data.ogImage.size() <= 250000))
+        && (!('seoScore' in data) || (data.seoScore is number && data.seoScore >= 0 && data.seoScore <= 100))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCategory(data) {
+      return data.keys().hasAll(['name', 'slug', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['name', 'slug', 'description', 'createdAt', 'updatedAt'])
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 80
+        && data.slug is string && data.slug.size() >= 1 && data.slug.size() <= 100 && data.slug.matches('^[a-zA-Z0-9_\\-]+$')
+        && (!('description' in data) || (data.description is string && data.description.size() <= 400))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAuthor(data) {
+      return data.keys().hasAll(['name', 'slug', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['name', 'slug', 'role', 'bio', 'avatarUrl', 'email', 'createdAt', 'updatedAt'])
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 100
+        && data.slug is string && data.slug.size() >= 1 && data.slug.size() <= 100 && data.slug.matches('^[a-zA-Z0-9_\\-]+$')
+        && (!('role' in data) || (data.role is string && data.role.size() <= 100))
+        && (!('bio' in data) || (data.bio is string && data.bio.size() <= 600))
+        && (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() <= 250000))
+        && (!('email' in data) || (data.email is string && data.email.size() <= 160))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMedia(data) {
+      return data.keys().hasAll(['title', 'url', 'uploadedByUid', 'createdAt'])
+        && data.keys().hasOnly(['title', 'altText', 'url', 'mimeType', 'sizeBytes', 'width', 'height', 'uploadedByUid', 'createdAt'])
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && (!('altText' in data) || (data.altText is string && data.altText.size() <= 240))
+        && data.url is string && data.url.size() >= 5 && data.url.size() <= 250000
+        && (!('mimeType' in data) || (data.mimeType is string && data.mimeType.size() <= 80))
+        && (!('sizeBytes' in data) || (data.sizeBytes is number && data.sizeBytes >= 0 && data.sizeBytes <= 10485760))
+        && (!('width' in data) || (data.width is number && data.width >= 0))
+        && (!('height' in data) || (data.height is number && data.height >= 0))
+        && data.uploadedByUid is string && data.uploadedByUid == request.auth.uid
+        && data.createdAt is timestamp;
+    }
+
+    function isValidSettings(data) {
+      return data.keys().hasAll(['universityName', 'universitySlug', 'updatedAt'])
+        && data.keys().hasOnly([
+          'universityName', 'universitySlug', 'siteUrl', 'defaultMetaTitle',
+          'defaultMetaDescription', 'defaultOgImage', 'globalCtaEnabled',
+          'globalCtaHeading', 'globalCtaSubheading', 'globalCtaButtonText',
+          'globalLeadFormHeading', 'updatedAt'
+        ])
+        && data.universityName is string && data.universityName.size() >= 2 && data.universityName.size() <= 120
+        && data.universitySlug is string && data.universitySlug.size() >= 1 && data.universitySlug.size() <= 60
+        && (!('siteUrl' in data) || (data.siteUrl is string && data.siteUrl.size() <= 240))
+        && (!('defaultMetaTitle' in data) || (data.defaultMetaTitle is string && data.defaultMetaTitle.size() <= 160))
+        && (!('defaultMetaDescription' in data) || (data.defaultMetaDescription is string && data.defaultMetaDescription.size() <= 320))
+        && (!('defaultOgImage' in data) || (data.defaultOgImage is string && data.defaultOgImage.size() <= 250000))
+        && (!('globalCtaEnabled' in data) || data.globalCtaEnabled is bool)
+        && (!('globalCtaHeading' in data) || (data.globalCtaHeading is string && data.globalCtaHeading.size() <= 160))
+        && (!('globalCtaSubheading' in data) || (data.globalCtaSubheading is string && data.globalCtaSubheading.size() <= 320))
+        && (!('globalCtaButtonText' in data) || (data.globalCtaButtonText is string && data.globalCtaButtonText.size() <= 60))
+        && (!('globalLeadFormHeading' in data) || (data.globalLeadFormHeading is string && data.globalLeadFormHeading.size() <= 160))
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAdminUser(data) {
+      return data.keys().hasAll(['email', 'role', 'createdAt'])
+        && data.keys().hasOnly(['email', 'role', 'createdAt'])
+        && data.email is string && data.email.size() >= 5 && data.email.size() <= 160
+        && data.role == 'admin'
+        && data.createdAt is timestamp;
+    }
+
+    match /blogs/{blogId} {
+      allow get: if isValidId(blogId) && (existing().status == 'published' || isAdmin());
+      allow list: if resource.data.status == 'published' || isPrimaryOwner() || (isSignedIn() && resource.data.authorUid == request.auth.uid);
+      allow create: if isSignedIn()
+        && isValidId(blogId)
+        && isValidBlog(incoming())
+        && incoming().authorUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow update: if isSignedIn()
+        && isValidId(blogId)
+        && isValidBlog(incoming())
+        && isAdmin()
+        && incoming().authorUid == existing().authorUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'slug', 'category', 'categoryId', 'categorySlug', 'tags',
+          'status', 'scheduledAt', 'publishedAt', 'date', 'readTime',
+          'author', 'authorId', 'excerpt', 'featuredImage', 'featuredImageAlt',
+          'featuredImageTitle', 'contentHtml', 'paragraphs', 'keyTakeaways', 'faqs',
+          'recommendedProgram', 'courseCode', 'ctaEnabled', 'ctaText',
+          'metaTitle', 'metaDescription', 'focusKeyword', 'primaryKeyword',
+          'canonicalUrl', 'robotsMeta', 'ogTitle', 'ogDescription', 'ogImage',
+          'seoScore', 'updatedAt'
+        ]);
+      allow delete: if isSignedIn() && isValidId(blogId) && isAdmin();
+    }
+
+    match /categories/{categoryId} {
+      allow get: if isValidId(categoryId);
+      allow list: if resource.data.slug > '';
+      allow create: if isAdmin() && isValidId(categoryId) && isValidCategory(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(categoryId) && isValidCategory(incoming()) && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(categoryId);
+    }
+
+    match /authors/{authorId} {
+      allow get: if isValidId(authorId);
+      allow list: if resource.data.slug > '';
+      allow create: if isAdmin() && isValidId(authorId) && isValidAuthor(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(authorId) && isValidAuthor(incoming()) && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(authorId);
+    }
+
+    match /media/{mediaId} {
+      allow get: if isValidId(mediaId);
+      allow list: if isPrimaryOwner() || (isSignedIn() && resource.data.uploadedByUid == request.auth.uid);
+      allow create: if isAdmin() && isValidId(mediaId) && isValidMedia(incoming()) && incoming().createdAt == request.time;
+      allow update: if isAdmin() && isValidId(mediaId) && isValidMedia(incoming()) && incoming().createdAt == existing().createdAt && incoming().uploadedByUid == existing().uploadedByUid;
+      allow delete: if isAdmin() && isValidId(mediaId);
+    }
+
+    match /settings/{settingId} {
+      allow get: if settingId == 'cms';
+      allow list: if false;
+      allow create, update: if isAdmin() && settingId == 'cms' && isValidSettings(incoming()) && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    match /admins/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isPrimaryOwner());
+      allow list: if isPrimaryOwner();
+      allow create: if isPrimaryOwner()
+        && isValidId(userId)
+        && isValidAdminUser(incoming())
+        && incoming().createdAt == request.time;
+      allow update: if isPrimaryOwner()
+        && isValidId(userId)
+        && isValidAdminUser(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'role']);
+      allow delete: if isPrimaryOwner() && isValidId(userId);
+    }
+
+    match /test/{docId} {
+      allow get: if docId == 'connection';
+      allow list, write: if false;
+    }
+  }
+}

@@ -1,0 +1,338 @@
+{
+  "entities": {
+    "BlogPost": {
+      "title": "BlogPost",
+      "description": "A rich SEO blog article stored in Firestore and managed by verified admins.",
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 180,
+          "description": "Headline (H1) of the blog post."
+        },
+        "slug": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "SEO-friendly URL slug."
+        },
+        "category": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80,
+          "description": "Display category name."
+        },
+        "categoryId": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "Optional category document ID."
+        },
+        "categorySlug": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "Optional category URL slug."
+        },
+        "tags": {
+          "type": "array",
+          "description": "Up to 15 editorial tags."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["published", "draft", "pending_review", "scheduled"],
+          "description": "Workflow publication state; public visitors can only view published articles."
+        },
+        "scheduledAt": {
+          "type": "string",
+          "maxLength": 60,
+          "description": "Optional ISO scheduled publish datetime."
+        },
+        "publishedAt": {
+          "type": "string",
+          "maxLength": 60,
+          "description": "Optional ISO publication datetime."
+        },
+        "date": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 40,
+          "description": "Formatted display publication date."
+        },
+        "readTime": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 30,
+          "description": "Estimated read duration label."
+        },
+        "author": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100,
+          "description": "Display author name."
+        },
+        "authorId": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "Optional author profile ID."
+        },
+        "authorUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the admin who created the post."
+        },
+        "excerpt": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 500,
+          "description": "Short summary shown on cards and intro."
+        },
+        "featuredImage": {
+          "type": "string",
+          "maxLength": 250000,
+          "description": "Featured image URL or compressed image URI."
+        },
+        "featuredImageAlt": {
+          "type": "string",
+          "maxLength": 240,
+          "description": "Featured image alt text."
+        },
+        "featuredImageTitle": {
+          "type": "string",
+          "maxLength": 240,
+          "description": "Featured image title attribute."
+        },
+        "contentHtml": {
+          "type": "string",
+          "maxLength": 120000,
+          "description": "Sanitized rich HTML body content."
+        },
+        "paragraphs": {
+          "type": "array",
+          "description": "Ordered plain-text paragraphs (0 to 50 items)."
+        },
+        "keyTakeaways": {
+          "type": "array",
+          "description": "Key bullet takeaways (0 to 15 items)."
+        },
+        "faqs": {
+          "type": "array",
+          "description": "Structured FAQ items ({ question, answer }) for FAQPage schema."
+        },
+        "recommendedProgram": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120,
+          "description": "Recommended CU Online degree shown in article CTA."
+        },
+        "courseCode": {
+          "type": "string",
+          "maxLength": 80,
+          "pattern": "^[a-zA-Z0-9_\\-]*$",
+          "description": "Optional Apply Now modal course identifier."
+        },
+        "ctaEnabled": {
+          "type": "boolean",
+          "description": "Whether CTA banner is visible inside the article."
+        },
+        "ctaText": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Custom CTA button label."
+        },
+        "metaTitle": {
+          "type": "string",
+          "maxLength": 160,
+          "description": "SEO meta title."
+        },
+        "metaDescription": {
+          "type": "string",
+          "maxLength": 320,
+          "description": "SEO meta description."
+        },
+        "focusKeyword": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Primary SEO focus keyword."
+        },
+        "primaryKeyword": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Secondary/primary target keyword."
+        },
+        "canonicalUrl": {
+          "type": "string",
+          "maxLength": 300,
+          "description": "Optional custom canonical URL."
+        },
+        "robotsMeta": {
+          "type": "string",
+          "enum": ["index, follow", "noindex, follow", "noindex, nofollow"],
+          "description": "Robots indexing directive."
+        },
+        "ogTitle": {
+          "type": "string",
+          "maxLength": 160,
+          "description": "Open Graph social title."
+        },
+        "ogDescription": {
+          "type": "string",
+          "maxLength": 320,
+          "description": "Open Graph social description."
+        },
+        "ogImage": {
+          "type": "string",
+          "maxLength": 250000,
+          "description": "Open Graph social share image."
+        },
+        "seoScore": {
+          "type": "number",
+          "description": "Computed SEO quality score (0-100)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": [
+        "title",
+        "category",
+        "status",
+        "date",
+        "readTime",
+        "author",
+        "authorUid",
+        "excerpt",
+        "paragraphs",
+        "keyTakeaways",
+        "recommendedProgram",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "BlogCategory": {
+      "title": "BlogCategory",
+      "description": "Editorial category taxonomy for blog articles.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "slug": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "description": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "slug", "createdAt", "updatedAt"]
+    },
+    "BlogAuthor": {
+      "title": "BlogAuthor",
+      "description": "Editorial author profile displayed on blog posts and schema.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "slug": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "role": { "type": "string", "maxLength": 100 },
+        "bio": { "type": "string", "maxLength": 600 },
+        "avatarUrl": { "type": "string", "maxLength": 250000 },
+        "email": { "type": "string", "maxLength": 160 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "slug", "createdAt", "updatedAt"]
+    },
+    "MediaItem": {
+      "title": "MediaItem",
+      "description": "Reusable blog media asset metadata.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "altText": { "type": "string", "maxLength": 240 },
+        "url": { "type": "string", "minLength": 5, "maxLength": 250000 },
+        "mimeType": { "type": "string", "maxLength": 80 },
+        "sizeBytes": { "type": "number" },
+        "width": { "type": "number" },
+        "height": { "type": "number" },
+        "uploadedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "url", "uploadedByUid", "createdAt"]
+    },
+    "CmsSettings": {
+      "title": "CmsSettings",
+      "description": "Site-wide CMS SEO and global CTA settings.",
+      "type": "object",
+      "properties": {
+        "universityName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "universitySlug": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "siteUrl": { "type": "string", "maxLength": 240 },
+        "defaultMetaTitle": { "type": "string", "maxLength": 160 },
+        "defaultMetaDescription": { "type": "string", "maxLength": 320 },
+        "defaultOgImage": { "type": "string", "maxLength": 250000 },
+        "globalCtaEnabled": { "type": "boolean" },
+        "globalCtaHeading": { "type": "string", "maxLength": 160 },
+        "globalCtaSubheading": { "type": "string", "maxLength": 320 },
+        "globalCtaButtonText": { "type": "string", "maxLength": 60 },
+        "globalLeadFormHeading": { "type": "string", "maxLength": 160 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["universityName", "universitySlug", "updatedAt"]
+    },
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Authorized admin record granting blog CMS management permissions.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 160,
+          "description": "Verified admin email address."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin"],
+          "description": "Admin role literal."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when admin was added."
+        }
+      },
+      "required": ["email", "role", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/blogs/{blogId}": {
+      "schema": "BlogPost",
+      "description": "Publicly readable published blog articles; writeable only by verified admins."
+    },
+    "/categories/{categoryId}": {
+      "schema": "BlogCategory",
+      "description": "Publicly readable categories; writeable only by verified admins."
+    },
+    "/authors/{authorId}": {
+      "schema": "BlogAuthor",
+      "description": "Publicly readable author profiles; writeable only by verified admins."
+    },
+    "/media/{mediaId}": {
+      "schema": "MediaItem",
+      "description": "Blog media library entries; writeable only by verified admins."
+    },
+    "/settings/{settingId}": {
+      "schema": "CmsSettings",
+      "description": "Global CMS and CTA configuration document (/settings/cms)."
+    },
+    "/admins/{userId}": {
+      "schema": "AdminUser",
+      "description": "Admin authorization records managed by the primary owner account."
+    }
+  }
+}

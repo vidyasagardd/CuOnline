@@ -1,0 +1,744 @@
+import 'dotenv/config';
+import express from 'express';
+import type { NextFunction, Request, Response } from 'express';
+import { getApps, initializeApp as initializeAdminApp } from 'firebase-admin/app';
+import { getAuth as getAdminAuth } from 'firebase-admin/auth';
+import { createClient } from '@supabase/supabase-js';
+import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import { BLOG_ARTICLES_LIST } from './src/data/landingPagesData.ts';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const PORT = Number(process.env.PORT) || 3000;
+const DEFAULT_SUPABASE_URL = 'https://alczjjbvtiepelkttarr.supabase.co';
+
+function resolveServerSupabaseUrl(): string {
+  for (const raw of [process.env.SUPABASE_URL, process.env.VITE_SUPABASE_URL]) {
+    const candidate = (raw || '').trim();
+    if (/^https?:\/\/[a-z0-9.-]+(?::\d+)?(?:\/.*)?$/i.test(candidate)) {
+      return candidate.replace(/\/+$/, '');
+    }
+  }
+  return DEFAULT_SUPABASE_URL;
+}
+
+const SUPABASE_URL = resolveServerSupabaseUrl();
+
+const PRIMARY_ADMIN_EMAILS = ['mrvidhya11@gmail.com', 'vidyasagarchaurasiya38@gmail.com'];
+
+interface FirebaseConfigFile {
+  projectId: string;
+  apiKey: string;
+  firestoreDatabaseId: string;
+}
+
+interface SeoBlogDoc {
+  id: string;
+  slug: string;
+  title: string;
+  category: string;
+  categorySlug: string;
+  date: string;
+  author: string;
+  excerpt: string;
+  featuredImage?: string;
+  metaTitle?: string;
+  metaDescription?: string;
+  canonicalUrl?: string;
+  robotsMeta?: string;
+  ogTitle?: string;
+  ogDescription?: string;
+  ogImage?: string;
+  faqs?: Array<{ question: string; answer: string }>;
+  updatedAt?: string;
+  publishedAt?: string;
+}
+
+function loadFirebaseConfig(): FirebaseConfigFile | null {
+  try {
+    const cfgPath = path.resolve(__dirname, 'firebase-applet-config.json');
+    if (!fs.existsSync(cfgPath)) return null;
+    const raw = fs.readFileSync(cfgPath, 'utf8');
+    const parsed = JSON.parse(raw) as Partial<FirebaseConfigFile>;
+    if (parsed.projectId && parsed.apiKey && parsed.firestoreDatabaseId) {
+      return parsed as FirebaseConfigFile;
+    }
+  } catch {
+    // Graceful fallback
+  }
+  return null;
+}
+
+const firebaseCfg = loadFirebaseConfig();
+if (firebaseCfg && getApps().length === 0) {
+  // Initialize Firebase Admin SDK strictly for stateless ID token verification (zero IAM required)
+  initializeAdminApp({ projectId: firebaseCfg.projectId });
+}
+
+function slugifyServer(input: string): string {
+  return input
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 90);
+}
+
+function getFirestoreString(
+  fields: Record<string, { stringValue?: string } | undefined>,
+  key: string
+): string | undefined {
+  const val = fields[key]?.stringValue;
+  return typeof val === 'string' ? val : undefined;
+}
+
+async function fetchPublicBlogsForSeo(): Promise<SeoBlogDoc[]> {
+  const defaults: SeoBlogDoc[] = BLOG_ARTICLES_LIST.map((b) => ({
+    id: b.id,
+    slug: b.id,
+    title: b.title,
+    category: b.category,
+    categorySlug: slugifyServer(b.category),
+    date: b.date,
+    author: b.author,
+    excerpt: b.excerpt,
+    metaTitle: b.metaTitle,
+    metaDescription: b.metaDescription,
+  }));
+
+  if (!firebaseCfg) return defaults;
+
+  try {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 2500);
+    const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+      firebaseCfg.projectId
+    )}/databases/${encodeURIComponent(
+      firebaseCfg.firestoreDatabaseId
+    )}/documents:runQuery?key=${encodeURIComponent(firebaseCfg.apiKey)}`;
+
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal: controller.signal,
+      body: JSON.stringify({
+        structuredQuery: {
+          from: [{ collectionId: 'blogs' }],
+          where: {
+            fieldFilter: {
+              field: { fieldPath: 'status' },
+              op: 'EQUAL',
+              value: { stringValue: 'published' },
+            },
+          },
+        },
+      }),
+    });
+    clearTimeout(timeoutId);
+
+    if (!res.ok) return defaults;
+    const rows = (await res.json()) as Array<{
+      document?: {
+        name: string;
+        fields?: Record<
+          string,
+          {
+            stringValue?: string;
+            timestampValue?: string;
+            arrayValue?: {
+              values?: Array<{
+                stringValue?: string;
+                mapValue?: { fields?: Record<string, { stringValue?: string }> };
+              }>;
+            };
+          }
+        >;
+      };
+    }>;
+
+    const firestoreBlogs: SeoBlogDoc[] = [];
+    for (const row of rows) {
+      const docObj = row.document;
+      if (!docObj || !docObj.fields) continue;
+      const id = docObj.name.split('/').pop() || '';
+      if (!id) continue;
+      const f = docObj.fields;
+      const category = getFirestoreString(f, 'category') || 'Career Strategy';
+      const faqs = (f.faqs?.arrayValue?.values || [])
+        .map((v) => ({
+          question: v.mapValue?.fields?.question?.stringValue || '',
+          answer: v.mapValue?.fields?.answer?.stringValue || '',
+        }))
+        .filter((x) => x.question && x.answer);
+
+      firestoreBlogs.push({
+        id,
+        slug: getFirestoreString(f, 'slug') || id,
+        title: getFirestoreString(f, 'title') || '',
+        category,
+        categorySlug: getFirestoreString(f, 'categorySlug') || slugifyServer(category),
+        date: getFirestoreString(f, 'date') || '',
+        author: getFirestoreString(f, 'author') || 'Chandigarh University Online',
+        excerpt: getFirestoreString(f, 'excerpt') || '',
+        featuredImage: getFirestoreString(f, 'featuredImage'),
+        metaTitle: getFirestoreString(f, 'metaTitle'),
+        metaDescription: getFirestoreString(f, 'metaDescription'),
+        canonicalUrl: getFirestoreString(f, 'canonicalUrl'),
+        robotsMeta: getFirestoreString(f, 'robotsMeta'),
+        ogTitle: getFirestoreString(f, 'ogTitle'),
+        ogDescription: getFirestoreString(f, 'ogDescription'),
+        ogImage: getFirestoreString(f, 'ogImage'),
+        publishedAt: getFirestoreString(f, 'publishedAt'),
+        updatedAt: f.updatedAt?.timestampValue,
+        faqs,
+      });
+    }
+
+    const ids = new Set(firestoreBlogs.map((b) => b.id));
+    return [...firestoreBlogs, ...defaults.filter((b) => !ids.has(b.id))];
+  } catch {
+    return defaults;
+  }
+}
+
+async function verifyAdminRequest(
+  req: Request
+): Promise<{ uid: string; email: string } | null> {
+  const header = req.headers.authorization || '';
+  const match = header.match(/^Bearer\s+(.+)$/i);
+  if (!match || !firebaseCfg) return null;
+
+  try {
+    const decoded = await getAdminAuth().verifyIdToken(match[1]);
+    if (!decoded.email_verified || !decoded.email) return null;
+    const emailLower = decoded.email.toLowerCase();
+    if (PRIMARY_ADMIN_EMAILS.includes(emailLower)) {
+      return { uid: decoded.uid, email: emailLower };
+    }
+
+    // Check /admins/{uid} via Firestore REST using caller's bearer token
+    const adminDocUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+      firebaseCfg.projectId
+    )}/databases/${encodeURIComponent(firebaseCfg.firestoreDatabaseId)}/documents/admins/${encodeURIComponent(
+      decoded.uid
+    )}`;
+    const res = await fetch(adminDocUrl, {
+      headers: { Authorization: `Bearer ${match[1]}` },
+    });
+    if (res.ok) {
+      return { uid: decoded.uid, email: emailLower };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function getServerSupabaseClient() {
+  const serviceRoleKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+  if (!serviceRoleKey) return null;
+  return createClient(SUPABASE_URL, serviceRoleKey, {
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
+}
+
+function escapeHtmlAttr(str: string): string {
+  return str
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+function escapeXml(str: string): string {
+  return str
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+function escapeCsvCell(val: unknown): string {
+  const s = val === null || val === undefined ? '' : String(val);
+  // Prevent CSV formula injection
+  const safe = /^[=+\-@]/.test(s) ? `'${s}` : s;
+  return `"${safe.replace(/"/g, '""')}"`;
+}
+
+function getBaseUrl(req: Request): string {
+  const envUrl = (process.env.APP_URL || '').trim();
+  if (envUrl && envUrl !== 'MY_APP_URL' && /^https?:\/\//i.test(envUrl)) {
+    return envUrl.replace(/\/+$/, '');
+  }
+  const proto = (req.headers['x-forwarded-proto'] as string) || req.protocol || 'https';
+  const host = req.get('host') || `localhost:${PORT}`;
+  return `${proto}://${host}`;
+}
+
+interface SeoRenderResult {
+  html: string;
+  statusCode: number;
+  robots: string;
+}
+
+async function injectSeoMeta(
+  html: string,
+  req: Request,
+  pathname: string
+): Promise<SeoRenderResult> {
+  const baseUrl = getBaseUrl(req);
+  const normalizedPath = pathname.replace(/\/+$/, '') || '/';
+  let title = 'Online Chandigarh';
+  let description =
+    'Explore Online Chandigarh University—UGC-approved online degrees designed for flexible learning, expert faculty, and strong career support. Apply now to upgrade your future.';
+  let ogType = 'website';
+  let robots = 'index, follow';
+  let ogImage = '';
+  let canonicalUrl: string | null = `${baseUrl}${normalizedPath === '/' ? '' : normalizedPath}`;
+  let statusCode = 200;
+  let jsonLdScript = '';
+
+  if (normalizedPath === '/') {
+    const orgSchema = {
+      '@context': 'https://schema.org',
+      '@type': 'EducationalOrganization',
+      name: 'Online Chandigarh University',
+      url: `${baseUrl}/`,
+      description,
+    };
+    const safeOrgJsonLd = JSON.stringify(orgSchema).replace(/<\/script/gi, '<\\/script');
+    jsonLdScript = `<script id="cuol-blog-jsonld" type="application/ld+json">${safeOrgJsonLd}</script>`;
+  } else if (normalizedPath === '/admin' || normalizedPath.startsWith('/admin/')) {
+    title = 'CMS Admin Portal | Online Chandigarh';
+    description = 'Online Chandigarh University Blog CMS & Lead Management Portal.';
+    robots = 'noindex, nofollow';
+    canonicalUrl = null;
+  } else if (normalizedPath === '/learners-stories') {
+    title = 'Learners Stories | Online Chandigarh University';
+    description =
+      'Read verified alumni reviews and career success stories from Online Chandigarh University MBA, BBA, BCA, MCA, BA/MA JMC, and M.Sc. graduates.';
+  } else if (normalizedPath === '/blogs') {
+    title = 'Blogs & Career Insights | Online Chandigarh University';
+    description =
+      'Explore career guides, interview prep, finance credentials, and UGC-DEB online degree updates from Chandigarh University Online.';
+  } else if (normalizedPath.startsWith('/blogs/category/')) {
+    const catSlug = normalizedPath.slice('/blogs/category/'.length);
+    if (!catSlug) {
+      statusCode = 404;
+      robots = 'noindex, nofollow';
+      canonicalUrl = null;
+      title = 'Category Not Found | Online Chandigarh';
+    } else {
+      title = `${catSlug.replace(/-/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase())} Blogs | Online Chandigarh`;
+      canonicalUrl = `${baseUrl}/blogs/category/${catSlug}`;
+    }
+  } else if (normalizedPath.startsWith('/blogs/')) {
+    const slug = normalizedPath.slice('/blogs/'.length);
+    const blogs = await fetchPublicBlogsForSeo();
+    const matched = blogs.find((b) => b.slug === slug || b.id === slug);
+    if (matched) {
+      title = matched.metaTitle || `${matched.title} | Online Chandigarh`;
+      description = matched.metaDescription || matched.excerpt;
+      ogType = 'article';
+      robots = matched.robotsMeta || 'index, follow';
+      ogImage = matched.ogImage || matched.featuredImage || '';
+      canonicalUrl = matched.canonicalUrl || `${baseUrl}/blogs/${matched.slug}`;
+
+      const schemas: object[] = [
+        {
+          '@context': 'https://schema.org',
+          '@type': 'BlogPosting',
+          headline: matched.title,
+          description,
+          image: ogImage ? [ogImage] : undefined,
+          author: { '@type': 'Person', name: matched.author },
+          publisher: { '@type': 'Organization', name: 'Chandigarh University Online' },
+          mainEntityOfPage: canonicalUrl,
+        },
+        {
+          '@context': 'https://schema.org',
+          '@type': 'BreadcrumbList',
+          itemListElement: [
+            { '@type': 'ListItem', position: 1, name: 'Home', item: `${baseUrl}/` },
+            { '@type': 'ListItem', position: 2, name: 'Blogs', item: `${baseUrl}/blogs` },
+            {
+              '@type': 'ListItem',
+              position: 3,
+              name: matched.category,
+              item: `${baseUrl}/blogs/category/${matched.categorySlug}`,
+            },
+            { '@type': 'ListItem', position: 4, name: matched.title, item: canonicalUrl },
+          ],
+        },
+      ];
+
+      if (matched.faqs && matched.faqs.length > 0) {
+        schemas.push({
+          '@context': 'https://schema.org',
+          '@type': 'FAQPage',
+          mainEntity: matched.faqs.map((f) => ({
+            '@type': 'Question',
+            name: f.question,
+            acceptedAnswer: { '@type': 'Answer', text: f.answer },
+          })),
+        });
+      }
+
+      const safeJsonLd = JSON.stringify(schemas).replace(/<\/script/gi, '<\\/script');
+      jsonLdScript = `<script id="cuol-blog-jsonld" type="application/ld+json">${safeJsonLd}</script>`;
+    } else {
+      statusCode = 404;
+      title = 'Article Not Found | Online Chandigarh';
+      description = 'This blog article does not exist or has not been published yet.';
+      robots = 'noindex, nofollow';
+      canonicalUrl = null;
+    }
+  } else {
+    statusCode = 404;
+    title = 'Page Not Found | Online Chandigarh';
+    description = 'The requested page could not be found on Online Chandigarh University.';
+    robots = 'noindex, nofollow';
+    canonicalUrl = null;
+  }
+
+  let updated = html
+    .replace(/<title>[\s\S]*?<\/title>/i, `<title>${escapeHtmlAttr(title)}</title>`)
+    .replace(
+      /<meta\s+name="description"\s+content="[^"]*"\s*\/?>/i,
+      `<meta name="description" content="${escapeHtmlAttr(description)}" />`
+    )
+    .replace(
+      /<meta\s+property="og:title"\s+content="[^"]*"\s*\/?>/i,
+      `<meta property="og:title" content="${escapeHtmlAttr(title)}" />`
+    )
+    .replace(
+      /<meta\s+property="og:description"\s+content="[^"]*"\s*\/?>/i,
+      `<meta property="og:description" content="${escapeHtmlAttr(description)}" />`
+    )
+    .replace(
+      /<meta\s+property="og:type"\s+content="[^"]*"\s*\/?>/i,
+      `<meta property="og:type" content="${escapeHtmlAttr(ogType)}" />`
+    )
+    .replace(
+      /<meta\s+name="twitter:title"\s+content="[^"]*"\s*\/?>/i,
+      `<meta name="twitter:title" content="${escapeHtmlAttr(title)}" />`
+    )
+    .replace(
+      /<meta\s+name="twitter:description"\s+content="[^"]*"\s*\/?>/i,
+      `<meta name="twitter:description" content="${escapeHtmlAttr(description)}" />`
+    );
+
+  const extraHead = [
+    canonicalUrl ? `<link rel="canonical" href="${escapeHtmlAttr(canonicalUrl)}" />` : '',
+    `<meta name="robots" content="${escapeHtmlAttr(robots)}" />`,
+    canonicalUrl ? `<meta property="og:url" content="${escapeHtmlAttr(canonicalUrl)}" />` : '',
+    ogImage ? `<meta property="og:image" content="${escapeHtmlAttr(ogImage)}" />` : '',
+    jsonLdScript,
+  ]
+    .filter(Boolean)
+    .join('\n    ');
+
+  updated = updated.replace('</head>', `    ${extraHead}\n  </head>`);
+  return { html: updated, statusCode, robots };
+}
+
+async function startServer(): Promise<void> {
+  const app = express();
+  app.disable('x-powered-by');
+  app.set('trust proxy', true);
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    if (
+      req.path === '/admin' ||
+      req.path.startsWith('/admin/') ||
+      req.path.startsWith('/api/admin/')
+    ) {
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+      res.setHeader('Pragma', 'no-cache');
+      res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+    }
+    next();
+  });
+  app.use(express.json({ limit: '256kb' }));
+
+  // Protected Admin Leads API backed by Supabase service_role (never exposed to browser)
+  app.get('/api/admin/leads', async (req: Request, res: Response) => {
+    const adminUser = await verifyAdminRequest(req);
+    if (!adminUser) {
+      res.status(401).json({ error: 'Unauthorized: Valid verified Admin token required.' });
+      return;
+    }
+
+    const sb = getServerSupabaseClient();
+    if (!sb) {
+      res.status(503).json({
+        code: 'MISSING_SERVICE_ROLE_KEY',
+        error:
+          'SUPABASE_SERVICE_ROLE_KEY is not configured in server environment secrets. Add SUPABASE_SERVICE_ROLE_KEY to read leads securely.',
+      });
+      return;
+    }
+
+    try {
+      const { data, error } = await sb
+        .from('leads')
+        .select('*')
+        .order('created_at', { ascending: false })
+        .limit(500);
+
+      if (error) {
+        res.status(500).json({ error: error.message });
+        return;
+      }
+
+      const university = String(req.query.university || 'cu').toLowerCase();
+      const sourceType = String(req.query.sourceType || '').toLowerCase();
+      const status = String(req.query.status || '').toLowerCase();
+      const course = String(req.query.course || '').toLowerCase();
+      const search = String(req.query.search || '').trim().toLowerCase();
+      const dateFrom = String(req.query.dateFrom || '');
+      const dateTo = String(req.query.dateTo || '');
+
+      const filtered = (data || []).filter((row: Record<string, unknown>) => {
+        const msg = String(row.message || '').toLowerCase();
+        const rowUni = String(row.university_slug || '').toLowerCase();
+        if (university && university !== 'all') {
+          const matchesUni =
+            rowUni === university ||
+            (!rowUni &&
+              (msg.includes(`(${university})`) ||
+                !/university:\s*.+\([a-z0-9_-]+\)/i.test(msg)));
+          if (!matchesUni) return false;
+        }
+        if (sourceType && String(row.source_type || '').toLowerCase() !== sourceType) {
+          if (!msg.includes(`source type: ${sourceType}`)) return false;
+        }
+        if (status && String(row.status || 'New').toLowerCase() !== status) return false;
+        if (course && !String(row.course || '').toLowerCase().includes(course)) return false;
+        if (search) {
+          const hay = [
+            row.name,
+            row.phone,
+            row.email,
+            row.course,
+            row.source_blog_title,
+            row.message,
+          ]
+            .map((v) => String(v || '').toLowerCase())
+            .join(' ');
+          if (!hay.includes(search)) return false;
+        }
+        const createdMs = Date.parse(String(row.created_at || ''));
+        if (dateFrom && !Number.isNaN(createdMs) && createdMs < Date.parse(dateFrom)) return false;
+        if (dateTo && !Number.isNaN(createdMs)) {
+          const endMs = Date.parse(dateTo) + 86_400_000;
+          if (createdMs > endMs) return false;
+        }
+        return true;
+      });
+
+      if (req.query.format === 'csv') {
+        const headers = [
+          'ID',
+          'Student Name',
+          'Phone',
+          'Email',
+          'Course',
+          'Qualification',
+          'University',
+          'Source Type',
+          'Source Page / Blog',
+          'Status',
+          'Created At',
+        ];
+        const lines = [
+          headers.map(escapeCsvCell).join(','),
+          ...filtered.map((r: Record<string, unknown>) =>
+            [
+              r.id,
+              r.name,
+              r.phone,
+              r.email,
+              r.course,
+              r.qualification || '',
+              r.university_name || 'Online Chandigarh',
+              r.source_type || 'website',
+              r.source_blog_title || r.source_page || '',
+              r.status || 'New',
+              r.created_at,
+            ]
+              .map(escapeCsvCell)
+              .join(',')
+          ),
+        ];
+        res
+          .status(200)
+          .set({
+            'Content-Type': 'text/csv; charset=utf-8',
+            'Content-Disposition': 'attachment; filename="cu-online-leads.csv"',
+          })
+          .send(lines.join('\n'));
+        return;
+      }
+
+      res.status(200).json({ leads: filtered, total: filtered.length });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Server error' });
+    }
+  });
+
+  app.patch('/api/admin/leads/:id', async (req: Request, res: Response) => {
+    const adminUser = await verifyAdminRequest(req);
+    if (!adminUser) {
+      res.status(401).json({ error: 'Unauthorized: Valid verified Admin token required.' });
+      return;
+    }
+
+    const sb = getServerSupabaseClient();
+    if (!sb) {
+      res.status(503).json({
+        code: 'MISSING_SERVICE_ROLE_KEY',
+        error: 'SUPABASE_SERVICE_ROLE_KEY is not configured in server environment secrets.',
+      });
+      return;
+    }
+
+    const id = String(req.params.id || '').trim();
+    if (!/^[a-zA-Z0-9_-]{1,64}$/.test(id)) {
+      res.status(400).json({ error: 'Invalid lead ID.' });
+      return;
+    }
+    const allowedStatuses = ['New', 'Contacted', 'Qualified', 'Enrolled', 'Closed'];
+    const nextStatus = String(req.body?.status || '');
+    if (!allowedStatuses.includes(nextStatus)) {
+      res.status(400).json({ error: 'Invalid lead status.' });
+      return;
+    }
+
+    const updateFields: Record<string, unknown> = { status: nextStatus };
+    if (typeof req.body?.notes === 'string') {
+      updateFields.notes = req.body.notes.slice(0, 1000);
+    }
+
+    const { data, error } = await sb
+      .from('leads')
+      .update(updateFields)
+      .eq('id', id)
+      .select()
+      .maybeSingle();
+
+    if (error) {
+      res.status(400).json({
+        error: `${error.message} (Ensure supabase/leads_migration.sql has been applied if status column is missing.)`,
+      });
+      return;
+    }
+    if (!data) {
+      res.status(404).json({ error: 'Lead record not found.' });
+      return;
+    }
+    res.status(200).json({ lead: data });
+  });
+
+  // SEO robots.txt & dynamic sitemap.xml
+  app.get('/robots.txt', (req: Request, res: Response) => {
+    const baseUrl = getBaseUrl(req);
+    res
+      .type('text/plain')
+      .send(`User-agent: *\nAllow: /\nDisallow: /admin\nDisallow: /admin/\nSitemap: ${baseUrl}/sitemap.xml\n`);
+  });
+
+  app.get('/sitemap.xml', async (req: Request, res: Response) => {
+    const baseUrl = getBaseUrl(req);
+    const blogs = await fetchPublicBlogsForSeo();
+    const catSlugs = Array.from(new Set(blogs.map((b) => b.categorySlug).filter(Boolean)));
+    const urls = [
+      { loc: `${baseUrl}/`, priority: '1.0' },
+      { loc: `${baseUrl}/learners-stories`, priority: '0.8' },
+      { loc: `${baseUrl}/blogs`, priority: '0.9' },
+      ...catSlugs.map((cat) => ({
+        loc: `${baseUrl}/blogs/category/${cat}`,
+        priority: '0.7',
+      })),
+      ...blogs.map((b) => ({
+        loc: `${baseUrl}/blogs/${b.slug}`,
+        priority: '0.8',
+      })),
+    ];
+
+    const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls
+      .map(
+        (u) =>
+          `  <url>\n    <loc>${escapeXml(u.loc)}</loc>\n    <priority>${u.priority}</priority>\n  </url>`
+      )
+      .join('\n')}\n</urlset>`;
+    res.type('application/xml').send(xml);
+  });
+
+  if (process.env.NODE_ENV !== 'production') {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'custom',
+    });
+    app.use(vite.middlewares);
+
+    app.use('*', async (req: Request, res: Response, next: NextFunction) => {
+      if (req.method !== 'GET' || req.originalUrl.startsWith('/api/')) {
+        next();
+        return;
+      }
+      try {
+        const indexPath = path.resolve(__dirname, 'index.html');
+        let template = fs.readFileSync(indexPath, 'utf8');
+        template = await vite.transformIndexHtml(req.originalUrl, template);
+        const pathname = (req.originalUrl || '/').split('?')[0];
+        const rendered = await injectSeoMeta(template, req, pathname);
+        if (rendered.robots.includes('noindex')) {
+          res.setHeader('X-Robots-Tag', rendered.robots);
+        }
+        res.status(rendered.statusCode).set({ 'Content-Type': 'text/html' }).end(rendered.html);
+      } catch (err) {
+        next(err);
+      }
+    });
+  } else {
+    const distDir = path.resolve(__dirname, 'dist');
+    app.use(express.static(distDir, { index: false }));
+
+    app.use('*', async (req: Request, res: Response, next: NextFunction) => {
+      if (req.method !== 'GET' || req.originalUrl.startsWith('/api/')) {
+        next();
+        return;
+      }
+      try {
+        const indexPath = path.join(distDir, 'index.html');
+        const template = fs.readFileSync(indexPath, 'utf8');
+        const pathname = (req.originalUrl || '/').split('?')[0];
+        const rendered = await injectSeoMeta(template, req, pathname);
+        if (rendered.robots.includes('noindex')) {
+          res.setHeader('X-Robots-Tag', rendered.robots);
+        }
+        res.status(rendered.statusCode).set({ 'Content-Type': 'text/html' }).end(rendered.html);
+      } catch (err) {
+        next(err);
+      }
+    });
+  }
+
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`Server listening on http://0.0.0.0:${PORT}`);
+  });
+}
+
+startServer().catch((err) => {
+  console.error('Server failed to start:', err);
+  process.exit(1);
+});

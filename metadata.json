@@ -1,0 +1,6 @@
+{
+  "name": "Online Chandigarh",
+  "description": "Explore Online Chandigarh University—UGC-approved online degrees designed for flexible learning, expert faculty, and strong career support. Apply now to upgrade your future.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
