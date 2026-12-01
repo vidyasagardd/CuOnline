@@ -69,6 +69,17 @@ export function isPrimaryAdminEmail(email?: string | null): boolean {
   return CANONICAL_ADMIN_EMAILS.has(normalizeGmailCanonical(email));
 }
 
+export function isApprovedSupabaseAdmin(
+  user?: { email?: string | null; app_metadata?: Record<string, unknown> } | null
+): boolean {
+  if (!user) return false;
+  if (isPrimaryAdminEmail(user.email)) return true;
+  return (
+    user.app_metadata?.approved_by_owner === true &&
+    user.app_metadata?.role === 'cms_admin'
+  );
+}
+
 export { sendPasswordResetEmail, signInWithEmailAndPassword };
 
 export enum OperationType {

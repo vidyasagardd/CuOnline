@@ -30,7 +30,7 @@ import {
   HeaderDetailItem,
   HeaderSectionId,
 } from './data/headerNavData';
-import { auth, isPrimaryAdminEmail } from './firebase';
+import { auth, isApprovedSupabaseAdmin, isPrimaryAdminEmail } from './firebase';
 import { supabase } from './lib/supabase';
 import {
   DEFAULT_CMS_AUTHORS,
@@ -217,7 +217,7 @@ export default function App() {
   const hasSupabaseAuth = Boolean(
     supabaseUser &&
       (supabaseUser.email_confirmed_at || supabaseUser.confirmed_at) &&
-      isPrimaryAdminEmail(supabaseUser.email)
+      isApprovedSupabaseAdmin(supabaseUser)
   );
   const isAdmin = hasFirebaseAuth || hasSupabaseAuth;
   const activeAdminEmail =
@@ -277,7 +277,7 @@ export default function App() {
 
     const applySupabaseSession = (user: SupabaseUser | null) => {
       if (!active) return;
-      if (user && !isPrimaryAdminEmail(user.email)) {
+      if (user && !isApprovedSupabaseAdmin(user)) {
         void supabase.auth.signOut();
         setSupabaseUser(null);
       } else {
@@ -298,8 +298,7 @@ export default function App() {
     const { data: listener } = supabase.auth.onAuthStateChange((event, session) => {
       if (!active) return;
       if (event === 'PASSWORD_RECOVERY') {
-        const email = session?.user?.email || '';
-        if (isPrimaryAdminEmail(email)) {
+        if (isApprovedSupabaseAdmin(session?.user)) {
           setPasswordRecoveryPending(true);
         }
       }

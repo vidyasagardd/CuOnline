@@ -51,6 +51,7 @@ function resolveServerSupabasePublishableKey(): string {
 const SUPABASE_URL = resolveServerSupabaseUrl();
 const SUPABASE_PUBLISHABLE_KEY = resolveServerSupabasePublishableKey();
 
+const OWNER_APPROVAL_EMAIL = 'vidyasagar.chaurasiya38@gmail.com';
 const PRIMARY_ADMIN_EMAILS = [
   'mrvidhya11@gmail.com',
   'vidyasagarchaurasiya38@gmail.com',
@@ -74,6 +75,20 @@ const CANONICAL_ADMIN_EMAILS = new Set(PRIMARY_ADMIN_EMAILS.map(normalizeGmailCa
 function isPrimaryAdminEmailServer(email?: string | null): boolean {
   if (!email) return false;
   return CANONICAL_ADMIN_EMAILS.has(normalizeGmailCanonical(email));
+}
+
+const authRateBuckets = new Map<string, number[]>();
+
+function checkAuthRateLimit(key: string, maxAttempts: number, windowMs: number): boolean {
+  const now = Date.now();
+  const recent = (authRateBuckets.get(key) || []).filter((ts) => now - ts < windowMs);
+  if (recent.length >= maxAttempts) {
+    authRateBuckets.set(key, recent);
+    return false;
+  }
+  recent.push(now);
+  authRateBuckets.set(key, recent);
+  return true;
 }
 
 interface FirebaseConfigFile {
@@ -295,10 +310,15 @@ async function verifyAdminRequest(
       email?: string;
       email_confirmed_at?: string | null;
       confirmed_at?: string | null;
+      app_metadata?: { role?: string; approved_by_owner?: boolean };
     };
     const emailLower = (user.email || '').trim().toLowerCase();
     const isConfirmed = Boolean(user.email_confirmed_at || user.confirmed_at);
-    if (user.id && emailLower && isConfirmed && isPrimaryAdminEmailServer(emailLower)) {
+    const isAuthorizedAdmin =
+      isPrimaryAdminEmailServer(emailLower) ||
+      (user.app_metadata?.approved_by_owner === true &&
+        user.app_metadata?.role === 'cms_admin');
+    if (user.id && emailLower && isConfirmed && isAuthorizedAdmin) {
       return { uid: user.id, email: emailLower };
     }
     return null;
@@ -542,6 +562,217 @@ async function startServer(): Promise<void> {
     res.status(200).json({ ok: true });
   });
 
+  // Immediately send a one-time approval code to the hidden administrator email (never exposed in response)
+  app.post('/api/admin/send-owner-code', async (req: Request, res: Response) => {
+    const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
+    if (!checkAuthRateLimit(`send-code:${clientIp}`, 6, 15 * 60_000)) {
+      res.status(429).json({
+        error: 'Too many verification code requests. Please wait a few minutes and try again.',
+      });
+      return;
+    }
+
+    try {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 8000);
+      const otpRes = await fetch(`${SUPABASE_URL}/auth/v1/otp`, {
+        method: 'POST',
+        headers: {
+          apikey: SUPABASE_PUBLISHABLE_KEY,
+          'Content-Type': 'application/json',
+        },
+        signal: controller.signal,
+        body: JSON.stringify({
+          email: OWNER_APPROVAL_EMAIL,
+          create_user: true,
+        }),
+      });
+      clearTimeout(timeoutId);
+
+      if (!otpRes.ok) {
+        const errBody = (await otpRes.json().catch(() => ({}))) as {
+          msg?: string;
+          message?: string;
+          error_description?: string;
+        };
+        const msg = errBody.msg || errBody.message || errBody.error_description || '';
+        if (otpRes.status === 429 || /security purposes|rate limit|after \d+ seconds/i.test(msg)) {
+          res.status(429).json({
+            cooldown: true,
+            error:
+              'Verification code was recently sent to administrator email. Please check inbox or wait 60 seconds.',
+          });
+          return;
+        }
+        res.status(400).json({
+          error: 'Unable to send verification code right now. Please try again.',
+        });
+        return;
+      }
+
+      res.status(200).json({
+        ok: true,
+        message: 'Verification code sent to the authorized administrator email.',
+      });
+    } catch {
+      res.status(502).json({
+        error: 'Unable to reach authentication service. Please try again.',
+      });
+    }
+  });
+
+  // Verify the code sent to the administrator email before creating or updating the requested user ID & password
+  app.post('/api/admin/register-with-owner-code', async (req: Request, res: Response) => {
+    const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
+    if (!checkAuthRateLimit(`register-code:${clientIp}`, 12, 15 * 60_000)) {
+      res.status(429).json({
+        error: 'Too many verification attempts. Please wait a few minutes before trying again.',
+      });
+      return;
+    }
+
+    const rawEmail = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+    const code = typeof req.body?.code === 'string' ? req.body.code.trim() : '';
+
+    if (!rawEmail || rawEmail.length > 160 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawEmail)) {
+      res.status(400).json({ error: 'Please enter a valid User Email ID.' });
+      return;
+    }
+    if (password.length < 6 || password.length > 128) {
+      res.status(400).json({ error: 'Password must be between 6 and 128 characters.' });
+      return;
+    }
+    if (!/^[A-Za-z0-9]{6,12}$/.test(code)) {
+      res.status(400).json({ error: 'Please enter the valid verification code from your email.' });
+      return;
+    }
+
+    // 1. Verify OTP code strictly against OWNER_APPROVAL_EMAIL
+    let verifiedAccessToken = '';
+    for (const otpType of ['email', 'signup'] as const) {
+      try {
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 8000);
+        const verifyRes = await fetch(`${SUPABASE_URL}/auth/v1/verify`, {
+          method: 'POST',
+          headers: {
+            apikey: SUPABASE_PUBLISHABLE_KEY,
+            'Content-Type': 'application/json',
+          },
+          signal: controller.signal,
+          body: JSON.stringify({
+            email: OWNER_APPROVAL_EMAIL,
+            token: code,
+            type: otpType,
+          }),
+        });
+        clearTimeout(timeoutId);
+        if (verifyRes.ok) {
+          const verifiedJson = (await verifyRes.json().catch(() => ({}))) as {
+            access_token?: string;
+          };
+          if (verifiedJson.access_token) {
+            verifiedAccessToken = verifiedJson.access_token;
+            break;
+          }
+        }
+      } catch {
+        // Try next OTP type
+      }
+    }
+
+    if (!verifiedAccessToken) {
+      res.status(403).json({
+        error: 'Invalid or expired verification code. Please check the code sent to administrator email.',
+      });
+      return;
+    }
+
+    // 2. Code matched! Create or update user via service role (or update primary owner password directly via verified token)
+    const sb = getServerSupabaseClient();
+    if (sb) {
+      try {
+        const createRes = await sb.auth.admin.createUser({
+          email: rawEmail,
+          password,
+          email_confirm: true,
+          app_metadata: { role: 'cms_admin', approved_by_owner: true },
+        });
+
+        if (!createRes.error && createRes.data.user) {
+          res.status(200).json({ ok: true, email: rawEmail });
+          return;
+        }
+
+        // User already exists -> update password & ensure approved_by_owner metadata
+        const listRes = await sb.auth.admin.listUsers({ page: 1, perPage: 200 });
+        const targetCanonical = normalizeGmailCanonical(rawEmail);
+        const existingUser = (listRes.data?.users || []).find((u) => {
+          const uEmail = (u.email || '').trim().toLowerCase();
+          return uEmail === rawEmail || (isPrimaryAdminEmailServer(rawEmail) && normalizeGmailCanonical(uEmail) === targetCanonical);
+        });
+
+        if (!existingUser) {
+          res.status(400).json({
+            error: createRes.error?.message || 'Unable to create user account right now.',
+          });
+          return;
+        }
+
+        const updateRes = await sb.auth.admin.updateUserById(existingUser.id, {
+          password,
+          email_confirm: true,
+          app_metadata: {
+            ...(existingUser.app_metadata || {}),
+            role: 'cms_admin',
+            approved_by_owner: true,
+          },
+        });
+        if (updateRes.error) {
+          res.status(400).json({ error: updateRes.error.message });
+          return;
+        }
+
+        res.status(200).json({ ok: true, email: existingUser.email || rawEmail });
+        return;
+      } catch (err) {
+        res.status(500).json({
+          error: err instanceof Error ? err.message : 'Unable to create user right now.',
+        });
+        return;
+      }
+    }
+
+    // Fallback when SUPABASE_SERVICE_ROLE_KEY is not configured yet: primary owner emails can still set password directly
+    if (isPrimaryAdminEmailServer(rawEmail)) {
+      try {
+        const updateRes = await fetch(`${SUPABASE_URL}/auth/v1/user`, {
+          method: 'PUT',
+          headers: {
+            apikey: SUPABASE_PUBLISHABLE_KEY,
+            Authorization: `Bearer ${verifiedAccessToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ password }),
+        });
+        if (!updateRes.ok) {
+          res.status(400).json({ error: 'Verification succeeded, but failed to save password.' });
+          return;
+        }
+        res.status(200).json({ ok: true, email: OWNER_APPROVAL_EMAIL });
+        return;
+      } catch {
+        res.status(502).json({ error: 'Unable to save password right now.' });
+        return;
+      }
+    }
+
+    res.status(503).json({
+      error: 'Administrator server key is required to register new custom user emails.',
+    });
+  });
+
   // Protected Admin Leads API backed by Supabase service_role (never exposed to browser)
   app.get('/api/admin/leads', async (req: Request, res: Response) => {
     const adminUser = await verifyAdminRequest(req);
@@ -767,7 +998,7 @@ async function startServer(): Promise<void> {
     app.use(vite.middlewares);
 
     app.use('*', async (req: Request, res: Response, next: NextFunction) => {
-      if (req.method !== 'GET' || req.originalUrl.startsWith('/api/')) {
+      if ((req.method !== 'GET' && req.method !== 'HEAD') || req.originalUrl.startsWith('/api/')) {
         next();
         return;
       }
@@ -780,7 +1011,13 @@ async function startServer(): Promise<void> {
         if (rendered.robots.includes('noindex')) {
           res.setHeader('X-Robots-Tag', rendered.robots);
         }
-        res.status(rendered.statusCode).set({ 'Content-Type': 'text/html' }).end(rendered.html);
+        res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+        res.status(rendered.statusCode).set({ 'Content-Type': 'text/html' });
+        if (req.method === 'HEAD') {
+          res.end();
+        } else {
+          res.end(rendered.html);
+        }
       } catch (err) {
         next(err);
       }
@@ -790,7 +1027,7 @@ async function startServer(): Promise<void> {
     app.use(express.static(distDir, { index: false }));
 
     app.use('*', async (req: Request, res: Response, next: NextFunction) => {
-      if (req.method !== 'GET' || req.originalUrl.startsWith('/api/')) {
+      if ((req.method !== 'GET' && req.method !== 'HEAD') || req.originalUrl.startsWith('/api/')) {
         next();
         return;
       }
@@ -802,7 +1039,13 @@ async function startServer(): Promise<void> {
         if (rendered.robots.includes('noindex')) {
           res.setHeader('X-Robots-Tag', rendered.robots);
         }
-        res.status(rendered.statusCode).set({ 'Content-Type': 'text/html' }).end(rendered.html);
+        res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+        res.status(rendered.statusCode).set({ 'Content-Type': 'text/html' });
+        if (req.method === 'HEAD') {
+          res.end();
+        } else {
+          res.end(rendered.html);
+        }
       } catch (err) {
         next(err);
       }
