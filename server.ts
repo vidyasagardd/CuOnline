@@ -271,7 +271,7 @@ function escapeCsvCell(val: unknown): string {
 }
 
 function getBaseUrl(req: Request): string {
-  const envUrl = (process.env.APP_URL || '').trim();
+  const envUrl = (process.env.APP_URL || process.env.RENDER_EXTERNAL_URL || '').trim();
   if (envUrl && envUrl !== 'MY_APP_URL' && /^https?:\/\//i.test(envUrl)) {
     return envUrl.replace(/\/+$/, '');
   }
@@ -467,6 +467,10 @@ async function startServer(): Promise<void> {
     next();
   });
   app.use(express.json({ limit: '256kb' }));
+
+  app.get(['/api/health', '/healthz'], (_req: Request, res: Response) => {
+    res.status(200).json({ ok: true });
+  });
 
   // Protected Admin Leads API backed by Supabase service_role (never exposed to browser)
   app.get('/api/admin/leads', async (req: Request, res: Response) => {
@@ -682,7 +686,9 @@ async function startServer(): Promise<void> {
     res.type('application/xml').send(xml);
   });
 
-  if (process.env.NODE_ENV !== 'production') {
+  const isProduction = process.env.NODE_ENV === 'production' || process.env.RENDER === 'true';
+
+  if (!isProduction) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },

@@ -74,7 +74,12 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
       await signInWithPopup(auth, googleProvider);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Google sign-in failed.';
-      if (!msg.includes('popup-closed-by-user')) {
+      if (msg.includes('auth/unauthorized-domain')) {
+        const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+        setAuthError(
+          `Domain "${host}" is not authorized in Firebase Authentication. Add "${host}" under Firebase Console -> Authentication -> Settings -> Authorized domains.`
+        );
+      } else if (!msg.includes('popup-closed-by-user')) {
         setAuthError('Google sign-in failed. Please allow popups and try again.');
       }
     } finally {
@@ -97,7 +102,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
       const msg = err instanceof Error ? err.message : 'Login failed.';
       if (msg.includes('auth/operation-not-allowed')) {
         setAuthError(
-          'Email/Password sign-in is not yet enabled in Firebase Console. Please use Google Sign-In or enable Email/Password under Firebase Authentication -> Sign-in method.'
+          'Email/Password sign-in is currently disabled in Firebase Console. Click "Sign in with Google (Recommended)" above to log in immediately, or enable Email/Password under Firebase Console -> Authentication -> Sign-in method.'
         );
       } else if (
         msg.includes('auth/invalid-credential') ||
@@ -149,22 +154,24 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
     return (
       <div className="min-h-screen bg-gradient-to-br from-gray-50 via-white to-gray-100 flex flex-col justify-center items-center p-4">
         <div className="w-full max-w-md bg-white rounded-2xl border border-gray-200 shadow-xl overflow-hidden">
-          <div className="bg-[#2b2b2b] px-6 py-5 text-white flex items-center justify-between">
-            <div className="flex items-center gap-3">
+          <div className="bg-[#2b2b2b] px-5 py-4 text-white flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3 min-w-0">
               <img
                 src="/assets/aistudio/image_a21efa81.png"
                 alt={UNIVERSITY_INFO.name}
-                className="h-9 w-auto bg-white rounded px-2 py-1 object-contain"
+                className="h-9 w-auto bg-white rounded px-2 py-1 object-contain shrink-0"
               />
-              <div>
-                <h1 className="text-base font-bold leading-tight">CMS Admin Login</h1>
-                <p className="text-xs text-gray-300">{UNIVERSITY_INFO.name} Portal</p>
+              <div className="min-w-0">
+                <p className="text-base font-bold leading-tight text-white truncate">
+                  Admin Login
+                </p>
+                <p className="text-xs text-gray-300 truncate">{UNIVERSITY_INFO.name} Portal</p>
               </div>
             </div>
             <button
               type="button"
               onClick={onExitAdmin}
-              className="text-xs font-medium text-gray-300 hover:text-white cursor-pointer"
+              className="text-xs font-medium text-gray-300 hover:text-white cursor-pointer shrink-0"
             >
               Website
             </button>
@@ -192,8 +199,19 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
             ) : (
               <>
                 {authError && (
-                  <div className="rounded-lg bg-red-50 border border-red-200 p-3 text-xs text-[#d01d21]">
-                    {authError}
+                  <div className="rounded-lg bg-red-50 border border-red-200 p-3 text-xs text-[#d01d21] space-y-1.5">
+                    <p>{authError}</p>
+                    {authError.includes('Email/Password sign-in is currently disabled') && (
+                      <a
+                        href="https://console.firebase.google.com/project/methodical-composite-qlcf1/authentication/providers"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 font-semibold underline text-[#b2171b]"
+                      >
+                        <span>Open Firebase Sign-in Providers</span>
+                        <ExternalLink className="w-3 h-3" />
+                      </a>
+                    )}
                   </div>
                 )}
                 {authInfo && (
