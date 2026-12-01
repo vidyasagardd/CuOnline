@@ -203,7 +203,12 @@ export default function App() {
   const [supabaseUser, setSupabaseUser] = useState<SupabaseUser | null>(null);
   const [firebaseAuthReady, setFirebaseAuthReady] = useState(false);
   const [supabaseAuthReady, setSupabaseAuthReady] = useState(false);
-  const [passwordRecoveryPending, setPasswordRecoveryPending] = useState(false);
+  const [passwordRecoveryPending, setPasswordRecoveryPending] = useState(() => {
+    if (typeof window === 'undefined') return false;
+    const search = new URLSearchParams(window.location.search);
+    const hash = window.location.hash || '';
+    return search.get('setup') === 'owner' || hash.includes('type=recovery');
+  });
 
   const authReady = firebaseAuthReady && supabaseAuthReady;
   const hasFirebaseAuth = Boolean(
@@ -589,7 +594,12 @@ export default function App() {
         authReady={authReady}
         isAdmin={isAdmin}
         passwordRecoveryPending={passwordRecoveryPending}
-        onClearPasswordRecovery={() => setPasswordRecoveryPending(false)}
+        onClearPasswordRecovery={() => {
+          setPasswordRecoveryPending(false);
+          if (typeof window !== 'undefined' && window.location.search.includes('setup=owner')) {
+            window.history.replaceState({}, '', '/admin/');
+          }
+        }}
       >
         {adminSection === 'dashboard' && (
           <AdminDashboard
