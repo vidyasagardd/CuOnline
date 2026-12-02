@@ -118,12 +118,16 @@ export async function submitStudentLead(input: SubmitLeadInput): Promise<SubmitL
     }
   };
 
-  const extendedPayload = {
+  const websiteSource = 'chandigarhadmission.online';
+
+  const extendedPayload: Record<string, unknown> = {
     name: cleanName,
     email: cleanEmail,
     phone: cleanMobile,
     course: cleanCourse,
     qualification: cleanQualification,
+    city: 'Not Specified',
+    website_source: websiteSource,
     university_name: UNIVERSITY_NAME,
     university_slug: UNIVERSITY_SLUG,
     source_type: input.sourceContext.sourceType,
@@ -140,84 +144,144 @@ export async function submitStudentLead(input: SubmitLeadInput): Promise<SubmitL
     message: summaryMessage.slice(0, 1500),
   };
 
-  const legacyPayload = {
+  const legacyPayload: Record<string, unknown> = {
     name: cleanName,
     email: cleanEmail,
     phone: cleanMobile,
     course: cleanCourse,
+    city: 'Not Specified',
+    website_source: websiteSource,
     message: summaryMessage.slice(0, 1500),
   };
 
-  if (detectedLegacyLeadsSchema) {
-    const legacyRes = await supabasePublicLeads
-      .from('leads')
-      .insert([legacyPayload])
-      .select('id')
-      .maybeSingle();
-
-    if (!legacyRes.error) {
-      recordSent();
-      return {
-        ok: true,
-        leadId: legacyRes.data?.id,
-        schemaMode: 'legacy',
-      };
-    }
-
-    throw new Error(
-      legacyRes.error.message || 'Unable to save your enquiry to Supabase right now.'
-    );
+  // 1. Try server-side lead intake first (uses SUPABASE_SERVICE_ROLE_KEY when configured to bypass RLS safely)
+  let apiRes: Response | null = null;
+  try {
+    apiRes = await fetch('/api/leads', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        fullName: cleanName,
+        mobile: cleanMobile,
+        email: cleanEmail,
+        qualification: cleanQualification,
+        course: cleanCourse,
+        websiteSource,
+        consent: input.consent,
+        sourceContext: input.sourceContext,
+        sourceUrl,
+        utm,
+        message: summaryMessage.slice(0, 1500),
+      }),
+    });
+  } catch {
+    apiRes = null;
   }
 
-  // Attempt insert using full centralized schema first
-  const { data, error } = await supabasePublicLeads
-    .from('leads')
-    .insert([extendedPayload])
-    .select('id')
-    .maybeSingle();
-
-  if (!error) {
-    recordSent();
-    return {
-      ok: true,
-      leadId: data?.id,
-      schemaMode: 'extended',
+  if (apiRes) {
+    const apiBody = (await apiRes.json().catch(() => ({}))) as {
+      ok?: boolean;
+      schemaMode?: 'extended' | 'legacy';
+      fallbackToClient?: boolean;
+      error?: string;
     };
-  }
 
-  // If central leads table hasn't had leads_migration.sql executed yet (missing column 42703 / PGRST204),
-  // insert strictly into verified existing columns (name, email, phone, course, message)
-  const errCode = (error as { code?: string }).code || '';
-  const errMsg = error.message || '';
-  const isMissingColumnError =
-    errCode === '42703' ||
-    errCode === 'PGRST204' ||
-    /column .* does not exist/i.test(errMsg) ||
-    /could not find the .* column/i.test(errMsg);
-
-  if (isMissingColumnError) {
-    detectedLegacyLeadsSchema = true;
-    const legacyRes = await supabasePublicLeads
-      .from('leads')
-      .insert([legacyPayload])
-      .select('id')
-      .maybeSingle();
-
-    if (!legacyRes.error) {
+    if (apiRes.ok && apiBody.ok) {
       recordSent();
       return {
         ok: true,
-        leadId: legacyRes.data?.id,
-        schemaMode: 'legacy',
+        schemaMode: apiBody.schemaMode || 'extended',
       };
     }
 
-    throw new Error(
-      legacyRes.error.message || 'Unable to save your enquiry to Supabase right now.'
-    );
+    if (!apiBody.fallbackToClient && (apiRes.status === 400 || apiRes.status === 429)) {
+      throw new Error(apiBody.error || 'Please verify your enquiry details and try again.');
+    }
   }
 
-  throw new Error(errMsg || 'Unable to save your enquiry to Supabase right now.');
+  // 2. Direct Supabase REST INSERT (MUST NOT call .select('id') so Prefer: return=minimal avoids SELECT RLS denial)
+  const insertLegacyResilient = async (
+    client: typeof supabasePublicLeads
+  ): Promise<{ ok: true; schemaMode: 'legacy' }> => {
+    const currentPayload: Record<string, unknown> = { ...legacyPayload };
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const res = await client.from('leads').insert([currentPayload]);
+      if (!res.error) {
+        return { ok: true, schemaMode: 'legacy' };
+      }
+      const errCode = (res.error as { code?: string }).code || '';
+      const errMsg = res.error.message || '';
+      const missingColMatch =
+        errMsg.match(/could not find the ['"]?([a-z0-9_]+)['"]? column/i) ||
+        errMsg.match(/column ['"]?([a-z0-9_]+)['"]? (?:of relation .* )?does not exist/i);
+      const isMissingCol = errCode === '42703' || errCode === 'PGRST204' || Boolean(missingColMatch);
+      if (isMissingCol && missingColMatch?.[1] && missingColMatch[1] in currentPayload) {
+        delete currentPayload[missingColMatch[1]];
+        continue;
+      }
+      throw res.error;
+    }
+    throw new Error('Unable to save your enquiry to Supabase right now.');
+  };
+
+  const insertWithClient = async (
+    client: typeof supabasePublicLeads
+  ): Promise<{ ok: true; schemaMode: 'extended' | 'legacy' }> => {
+    if (detectedLegacyLeadsSchema) {
+      return insertLegacyResilient(client);
+    }
+
+    const extRes = await client.from('leads').insert([extendedPayload]);
+    if (!extRes.error) {
+      return { ok: true, schemaMode: 'extended' };
+    }
+
+    const errCode = (extRes.error as { code?: string }).code || '';
+    const errMsg = extRes.error.message || '';
+    const isMissingColumnError =
+      errCode === '42703' ||
+      errCode === 'PGRST204' ||
+      /column .* does not exist/i.test(errMsg) ||
+      /could not find the .* column/i.test(errMsg);
+
+    if (isMissingColumnError) {
+      detectedLegacyLeadsSchema = true;
+      return insertLegacyResilient(client);
+    }
+
+    throw extRes.error;
+  };
+
+  try {
+    const result = await insertWithClient(supabasePublicLeads);
+    recordSent();
+    return result;
+  } catch (anonErr) {
+    const errObj = anonErr as { code?: string; message?: string };
+    const errCode = errObj?.code || '';
+    const errMsg = errObj?.message || '';
+    const isRlsError =
+      errCode === '42501' || /row-level security policy/i.test(errMsg);
+
+    // If anonymous role is restricted to authenticated inserts in Supabase, retry with active session if present
+    if (isRlsError) {
+      try {
+        const { data: sessionData } = await supabase.auth.getSession();
+        if (sessionData.session) {
+          const authResult = await insertWithClient(supabase);
+          recordSent();
+          return authResult;
+        }
+      } catch {
+        // Fall through to helpful RLS guidance error below
+      }
+      throw new Error(
+        'Database insert blocked by Supabase RLS policy on table "leads". Please run supabase/leads_migration.sql in your Supabase SQL Editor or set SUPABASE_SERVICE_ROLE_KEY in server secrets.'
+      );
+    }
+
+    throw new Error(errMsg || 'Unable to save your enquiry to Supabase right now.');
+  }
 }
 
 async function getAdminAuthHeader(): Promise<string> {

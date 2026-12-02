@@ -3,6 +3,8 @@
 -- Safe and idempotent: preserves all existing rows in public.leads.
 
 ALTER TABLE public.leads
+  ADD COLUMN IF NOT EXISTS city TEXT DEFAULT 'Not Specified',
+  ADD COLUMN IF NOT EXISTS website_source TEXT DEFAULT 'chandigarhadmission.online',
   ADD COLUMN IF NOT EXISTS qualification TEXT,
   ADD COLUMN IF NOT EXISTS university_name TEXT DEFAULT 'Online Chandigarh',
   ADD COLUMN IF NOT EXISTS university_slug TEXT DEFAULT 'cu',
@@ -43,6 +45,11 @@ BEGIN
   END LOOP;
 END $$;
 
+-- Ensure anon & authenticated roles have schema/table/sequence insert grants
+GRANT USAGE ON SCHEMA public TO anon, authenticated;
+GRANT INSERT ON TABLE public.leads TO anon, authenticated;
+GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO anon, authenticated;
+
 -- Allow anonymous & authenticated website visitors to INSERT leads with required fields only.
 -- Public visitors CANNOT read, update, or delete student leads.
 CREATE POLICY "leads_public_insert_only"
@@ -56,4 +63,4 @@ CREATE POLICY "leads_public_insert_only"
   );
 
 -- Note: Admin reads/updates/CSV exports use Supabase service_role strictly on the server
--- (which bypasses RLS safely after verifying the caller's Firebase Admin ID token).
+-- (which bypasses RLS safely after verifying the caller's Admin ID token).

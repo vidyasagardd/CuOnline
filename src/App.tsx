@@ -18,12 +18,10 @@ import {
   ACCREDITATION_DATA,
   ADMISSION_STEPS_DATA,
   BANNER_DATA,
-  COMPANY_LOGOS_DATA,
   FAQS_DATA,
   PROGRAMS_DATA,
   SAMPLE_CERTIFICATE_DATA,
   UNIVERSITY_INFO,
-  WHY_PURSUE_DATA,
 } from './data/cuolData';
 import {
   HEADER_NAV_SECTIONS,
@@ -58,7 +56,14 @@ import { ApplyModal } from './components/ApplyModal';
 import { BlogsPage } from './components/BlogsPage';
 import { FloatingContactWidget } from './components/FloatingContactWidget';
 import { HeaderDetailModal } from './components/HeaderDetailModal';
+import { HomeOfficialSections } from './components/HomeOfficialSections';
 import { LearnersStoriesPage } from './components/LearnersStoriesPage';
+import { OfficialFooter } from './components/OfficialFooter';
+import { ProgramLandingPage } from './components/ProgramLandingPage';
+import {
+  getProgramLandingByCourseCode,
+  getProgramLandingBySlug,
+} from './data/programLandingData';
 import { syncDocumentSeoMeta } from './utils/seoScoring';
 import { AdminAuthors } from './components/admin/AdminAuthors';
 import { AdminBlogEditor } from './components/admin/AdminBlogEditor';
@@ -71,10 +76,11 @@ import { AdminMedia } from './components/admin/AdminMedia';
 import { AdminSettings } from './components/admin/AdminSettings';
 
 type ProgramTab = 'ALL' | 'UG' | 'PG';
-type ActivePage = 'home' | 'stories' | 'blogs' | 'admin' | 'not-found';
+type ActivePage = 'home' | 'stories' | 'blogs' | 'program' | 'admin' | 'not-found';
 
 interface ParsedLocationRoute {
   page: ActivePage;
+  programSlug: string | null;
   blogSlug: string | null;
   blogCategorySlug: string | null;
   adminSection: AdminRouteSection;
@@ -85,6 +91,7 @@ function parseLocationRoute(): ParsedLocationRoute {
   if (typeof window === 'undefined') {
     return {
       page: 'home',
+      programSlug: null,
       blogSlug: null,
       blogCategorySlug: null,
       adminSection: 'dashboard',
@@ -95,6 +102,7 @@ function parseLocationRoute(): ParsedLocationRoute {
   if (path === '/') {
     return {
       page: 'home',
+      programSlug: null,
       blogSlug: null,
       blogCategorySlug: null,
       adminSection: 'dashboard',
@@ -104,6 +112,29 @@ function parseLocationRoute(): ParsedLocationRoute {
   if (path === '/learners-stories') {
     return {
       page: 'stories',
+      programSlug: null,
+      blogSlug: null,
+      blogCategorySlug: null,
+      adminSection: 'dashboard',
+      adminEditBlogId: null,
+    };
+  }
+  if (path.startsWith('/programs/')) {
+    const slug = path.slice('/programs/'.length).trim();
+    const matchedProgram = getProgramLandingBySlug(slug);
+    if (matchedProgram) {
+      return {
+        page: 'program',
+        programSlug: matchedProgram.slug,
+        blogSlug: null,
+        blogCategorySlug: null,
+        adminSection: 'dashboard',
+        adminEditBlogId: null,
+      };
+    }
+    return {
+      page: 'not-found',
+      programSlug: null,
       blogSlug: null,
       blogCategorySlug: null,
       adminSection: 'dashboard',
@@ -113,6 +144,7 @@ function parseLocationRoute(): ParsedLocationRoute {
   if (path === '/blogs') {
     return {
       page: 'blogs',
+      programSlug: null,
       blogSlug: null,
       blogCategorySlug: null,
       adminSection: 'dashboard',
@@ -123,6 +155,7 @@ function parseLocationRoute(): ParsedLocationRoute {
     const catSlug = path.slice('/blogs/category/'.length).trim();
     return {
       page: 'blogs',
+      programSlug: null,
       blogSlug: null,
       blogCategorySlug: catSlug || null,
       adminSection: 'dashboard',
@@ -133,6 +166,7 @@ function parseLocationRoute(): ParsedLocationRoute {
     const slug = path.slice('/blogs/'.length).trim();
     return {
       page: 'blogs',
+      programSlug: null,
       blogSlug: slug || null,
       blogCategorySlug: null,
       adminSection: 'dashboard',
@@ -142,6 +176,7 @@ function parseLocationRoute(): ParsedLocationRoute {
   if (path === '/admin' || path === '/admin/login') {
     return {
       page: 'admin',
+      programSlug: null,
       blogSlug: null,
       blogCategorySlug: null,
       adminSection: 'dashboard',
@@ -153,6 +188,7 @@ function parseLocationRoute(): ParsedLocationRoute {
     if (rest.startsWith('blog-editor/')) {
       return {
         page: 'admin',
+        programSlug: null,
         blogSlug: null,
         blogCategorySlug: null,
         adminSection: 'blog-editor',
@@ -171,6 +207,7 @@ function parseLocationRoute(): ParsedLocationRoute {
     const matched = validSections.find((s) => s === rest) || 'dashboard';
     return {
       page: 'admin',
+      programSlug: null,
       blogSlug: null,
       blogCategorySlug: null,
       adminSection: matched,
@@ -179,6 +216,7 @@ function parseLocationRoute(): ParsedLocationRoute {
   }
   return {
     page: 'not-found',
+    programSlug: null,
     blogSlug: null,
     blogCategorySlug: null,
     adminSection: 'dashboard',
@@ -189,6 +227,9 @@ function parseLocationRoute(): ParsedLocationRoute {
 export default function App() {
   const initialRoute = parseLocationRoute();
   const [activePage, setActivePage] = useState<ActivePage>(initialRoute.page);
+  const [activeProgramSlug, setActiveProgramSlug] = useState<string | null>(
+    initialRoute.programSlug
+  );
   const [activeBlogSlug, setActiveBlogSlug] = useState<string | null>(initialRoute.blogSlug);
   const [activeBlogCategorySlug, setActiveBlogCategorySlug] = useState<string | null>(
     initialRoute.blogCategorySlug
@@ -383,6 +424,7 @@ export default function App() {
       const next = parseLocationRoute();
       setAdminPreviewPost(null);
       setActivePage(next.page);
+      setActiveProgramSlug(next.programSlug);
       setActiveBlogSlug(next.blogSlug);
       setActiveBlogCategorySlug(next.blogCategorySlug);
       setAdminSection(next.adminSection);
@@ -391,6 +433,8 @@ export default function App() {
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
+
+  const activeProgram = getProgramLandingBySlug(activeProgramSlug);
 
   useEffect(() => {
     if (activePage === 'blogs') return;
@@ -410,6 +454,28 @@ export default function App() {
             name: cmsSettings.universityName || 'Online Chandigarh University',
             url: `${origin}/`,
             description: cmsSettings.defaultMetaDescription || UNIVERSITY_INFO.metaDescription,
+          },
+        ],
+      });
+    } else if (activePage === 'program' && activeProgram) {
+      syncDocumentSeoMeta({
+        title: activeProgram.metaTitle,
+        description: activeProgram.metaDescription,
+        canonicalUrl: `${origin}/programs/${activeProgram.slug}`,
+        robots: 'index, follow',
+        ogType: 'website',
+        ogImage: `${origin}${activeProgram.heroImage}`,
+        schemas: [
+          {
+            '@context': 'https://schema.org',
+            '@type': 'Course',
+            name: activeProgram.title,
+            description: activeProgram.metaDescription,
+            provider: {
+              '@type': 'EducationalOrganization',
+              name: cmsSettings.universityName || 'Online Chandigarh University',
+              sameAs: `${origin}/`,
+            },
           },
         ],
       });
@@ -445,6 +511,7 @@ export default function App() {
     }
   }, [
     activePage,
+    activeProgram,
     cmsSettings.defaultMetaTitle,
     cmsSettings.defaultMetaDescription,
     cmsSettings.defaultOgImage,
@@ -461,7 +528,7 @@ export default function App() {
         sourceType:
           activePage === 'blogs'
             ? 'blog'
-            : activePage === 'stories'
+            : activePage === 'stories' || activePage === 'program'
               ? 'landing_page'
               : 'website',
         sourcePage: pathname,
@@ -470,10 +537,32 @@ export default function App() {
             ? 'Blog Apply Now Modal'
             : activePage === 'stories'
               ? 'Learners Stories Apply Modal'
-              : 'Website Apply Now Modal',
+              : activePage === 'program' && activeProgram
+                ? `${activeProgram.shortName} Apply Now Modal`
+                : 'Website Apply Now Modal',
       });
     }
     setModalOpen(true);
+  };
+
+  const navigateToProgram = (slug: string) => {
+    const matched = getProgramLandingBySlug(slug);
+    if (!matched) {
+      navigateToPage('not-found');
+      return;
+    }
+    setAdminPreviewPost(null);
+    setActivePage('program');
+    setActiveProgramSlug(matched.slug);
+    setActiveBlogSlug(null);
+    setActiveBlogCategorySlug(null);
+    setActiveNavSection(null);
+    setMobileNavOpen(false);
+    const nextPath = `/programs/${matched.slug}`;
+    if (window.location.pathname !== nextPath) {
+      window.history.pushState({}, '', nextPath);
+    }
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const navigateToPage = (
@@ -484,6 +573,9 @@ export default function App() {
   ) => {
     setAdminPreviewPost(previewPost);
     setActivePage(page);
+    if (page !== 'program') {
+      setActiveProgramSlug(null);
+    }
     setActiveBlogSlug(blogSlug);
     setActiveBlogCategorySlug(blogCategorySlug);
     setActiveNavSection(null);
@@ -509,6 +601,7 @@ export default function App() {
   const navigateAdminSection = (section: AdminRouteSection, editBlogId?: string | null) => {
     setAdminPreviewPost(null);
     setActivePage('admin');
+    setActiveProgramSlug(null);
     setAdminSection(section);
     setAdminEditBlogId(editBlogId || null);
     setActiveNavSection(null);
@@ -967,7 +1060,14 @@ export default function App() {
         )}
       </nav>
 
-      {activePage === 'stories' ? (
+      {activePage === 'program' && activeProgram ? (
+        <ProgramLandingPage
+          program={activeProgram}
+          onBackHome={() => navigateToPage('home')}
+          onSelectProgram={(slug) => navigateToProgram(slug)}
+          onApply={(courseCode, sourceContext) => openApplyModal(courseCode, sourceContext)}
+        />
+      ) : activePage === 'stories' ? (
         <LearnersStoriesPage
           onBackHome={() => navigateToPage('home')}
           onApply={(courseCode) => openApplyModal(courseCode)}
@@ -1192,49 +1292,82 @@ export default function App() {
                   }}
                   className="w-full programSlider"
                 >
-                  {displayedPrograms.map((program) => (
-                    <SwiperSlide key={program.id} className="mb-10">
-                      <div className="border border-gray-200 rounded-xl overflow-hidden shadow bg-white">
-                        <div className="relative h-[210px] lg:h-[240px]">
-                          <img
-                            src={program.courseImg}
-                            alt={program.course}
-                            className="w-full h-full object-cover"
-                          />
-                        </div>
-                        <div className="p-3 md:p-4 xl:p-6 space-y-4">
-                          <h3 className="lg:text-lg font-semibold truncate" title={program.course}>
-                            {program.course}
-                          </h3>
-                          <p className="text-sm text-gray-700 flex items-center gap-1">
-                            <span className="text-black font-medium flex items-center gap-1">
-                              <CalendarClock size={14} /> Duration:
-                            </span>{' '}
-                            {program.duration}
-                          </p>
-                          <p className="text-sm text-gray-700 flex items-center gap-1 tabular-nums">
-                            <span className="text-black font-medium flex items-center gap-1">
-                              <IndianRupee size={14} /> Fee:
-                            </span>{' '}
-                            {program.fees}
-                          </p>
-                          <p className="text-sm text-gray-700 flex items-center gap-1">
-                            <span className="text-black font-medium flex items-center gap-1">
-                              <BadgeCheck size={14} /> Approved:
-                            </span>{' '}
-                            {program.approvedBy}
-                          </p>
+                  {displayedPrograms.map((program) => {
+                    const matchedLanding = getProgramLandingByCourseCode(program.courseCode);
+                    return (
+                      <SwiperSlide key={program.id} className="mb-10">
+                        <div className="border border-gray-200 rounded-xl overflow-hidden shadow bg-white flex flex-col">
                           <button
                             type="button"
-                            onClick={() => openApplyModal(program.courseCode)}
-                            className="inline-flex items-center justify-center rounded-md h-10 px-6 btn-primary w-full"
+                            onClick={() =>
+                              matchedLanding
+                                ? navigateToProgram(matchedLanding.slug)
+                                : openApplyModal(program.courseCode)
+                            }
+                            className="relative h-[210px] lg:h-[240px] w-full overflow-hidden cursor-pointer block group"
+                            aria-label={`View details for ${program.course}`}
                           >
-                            Apply Now
+                            <img
+                              src={program.courseImg}
+                              alt={program.course}
+                              className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
+                            />
                           </button>
+                          <div className="p-3 md:p-4 xl:p-6 space-y-4">
+                            <h3
+                              onClick={() =>
+                                matchedLanding && navigateToProgram(matchedLanding.slug)
+                              }
+                              className={`lg:text-lg font-semibold truncate ${
+                                matchedLanding ? 'cursor-pointer hover:text-primary' : ''
+                              }`}
+                              title={program.course}
+                            >
+                              {program.course}
+                            </h3>
+                            <p className="text-sm text-gray-700 flex items-center gap-1">
+                              <span className="text-black font-medium flex items-center gap-1">
+                                <CalendarClock size={14} /> Duration:
+                              </span>{' '}
+                              {program.duration}
+                            </p>
+                            <p className="text-sm text-gray-700 flex items-center gap-1 tabular-nums">
+                              <span className="text-black font-medium flex items-center gap-1">
+                                <IndianRupee size={14} /> Fee:
+                              </span>{' '}
+                              {program.fees}
+                            </p>
+                            <p className="text-sm text-gray-700 flex items-center gap-1">
+                              <span className="text-black font-medium flex items-center gap-1">
+                                <BadgeCheck size={14} /> Approved:
+                              </span>{' '}
+                              {program.approvedBy}
+                            </p>
+                            <div className="grid grid-cols-2 gap-2.5 pt-1">
+                              {matchedLanding && (
+                                <button
+                                  type="button"
+                                  onClick={() => navigateToProgram(matchedLanding.slug)}
+                                  className="inline-flex items-center justify-center rounded-md h-10 px-3 border border-gray-900 bg-white text-gray-900 hover:bg-gray-900 hover:text-white text-xs sm:text-sm font-medium transition-colors cursor-pointer whitespace-nowrap"
+                                >
+                                  View Details
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => openApplyModal(program.courseCode)}
+                                className={`inline-flex items-center justify-center rounded-md h-10 px-4 btn-primary text-xs sm:text-sm whitespace-nowrap ${
+                                  matchedLanding ? '' : 'col-span-2'
+                                }`}
+                              >
+                                Apply Now
+                              </button>
+                            </div>
+                          </div>
                         </div>
-                      </div>
-                    </SwiperSlide>
-                  ))}
+                      </SwiperSlide>
+                    );
+                  })}
                 </Swiper>
               </div>
             </div>
@@ -1242,39 +1375,11 @@ export default function App() {
         </div>
       </section>
 
-      {/* Why Choose Online Chandigarh? */}
-      <section id="whychooseus" className="py-8 lg:py-16 bg-gray-100">
-        <div className="container">
-          <div className="bg-white p-4 lg:p-6">
-            <div className="mb-8 lg:mb-12 border-b border-gray-200 pb-6">
-              <h2 className="font-bold mb-2">Why Choose {UNIVERSITY_INFO.name}?</h2>
-              <p className="text-sm md:text-base text-muted-foreground">
-                Be ahead with Industry-first Advantages.
-              </p>
-            </div>
-            <div className="grid grid-cols-12 gap-5 lg:gap-8 items-center">
-              {WHY_PURSUE_DATA.map((item) => (
-                <div
-                  key={item.id}
-                  className="col-span-12 sm:col-span-6 lg:col-span-4 xl:col-span-3 h-full"
-                >
-                  <div className="p-2 flex flex-col h-full gap-1">
-                    <img
-                      src={item.icon}
-                      alt={item.title}
-                      width={45}
-                      height={45}
-                      className="mb-3 w-[45px] h-[45px] object-contain"
-                    />
-                    <h3 className="sm:text-lg lg:text-xl font-medium mb-3">{item.title}</h3>
-                    <p className="text-sm md:text-base text-muted-foreground">{item.description}</p>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-        </div>
-      </section>
+      {/* Official Chandigarh University Online Sections (Matching onlinecu.in showcase) */}
+      <HomeOfficialSections
+        onApply={(courseCode, sourceContext) => openApplyModal(courseCode, sourceContext)}
+        onOpenStoriesPage={() => navigateToPage('stories')}
+      />
 
       {/* Sample Certificate */}
       <section id="samplecertificate" className="py-8 lg:py-16 bg-primary">
@@ -1308,34 +1413,6 @@ export default function App() {
                   Apply Now
                 </button>
               </div>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* Our learners work at */}
-      <section id="ourlearner" className="pt-8 lg:pt-16 bg-gray-100">
-        <div className="container">
-          <div className="flex flex-col gap-1 mb-5 lg:mb-10 text-center">
-            <h2 className="font-bold">Our learners work at</h2>
-            <p className="text-sm">Top hiring partners of {UNIVERSITY_INFO.name} University</p>
-          </div>
-          <div className="relative overflow-hidden whitespace-nowrap">
-            <div className="marqueeTrack flex gap-3 md:gap-4 cursor-pointer py-2">
-              {[...COMPANY_LOGOS_DATA, ...COMPANY_LOGOS_DATA].map((company, index) => (
-                <div
-                  key={`${company.id}-${index}`}
-                  className="flex items-center justify-center bg-white p-3 shadow-lg overflow-hidden rounded h-[80px] w-[160px] md:w-[200px] shrink-0"
-                >
-                  <img
-                    src={company.logo}
-                    alt={`${company.name} logo`}
-                    width={100}
-                    height={100}
-                    className="w-full h-full object-contain"
-                  />
-                </div>
-              ))}
             </div>
           </div>
         </div>
@@ -1463,32 +1540,36 @@ export default function App() {
         </>
       )}
 
-      {/* Footer */}
-      <footer className="bg-gray-900 text-white pt-6 sm:pb-6 pb-18">
-        <div className="container text-center space-y-2">
-          <p className="text-xs sm:text-sm mb-2">
-            I authorize a representative to contact me via phone and/or email. This will override
-            registry on DND/NDNC.
-          </p>
-          <div className="flex flex-wrap items-center justify-center gap-4 text-xs text-gray-400">
-            <span>© {new Date().getFullYear()} All rights reserved.</span>
-            <button
-              type="button"
-              onClick={() => navigateToPage('blogs')}
-              className="hover:text-white cursor-pointer"
-            >
-              Blogs
-            </button>
-            <button
-              type="button"
-              onClick={() => navigateAdminSection('dashboard')}
-              className="hover:text-white cursor-pointer"
-            >
-              CMS Portal
-            </button>
-          </div>
-        </div>
-      </footer>
+      {/* Official Footer Matching onlinecu.in */}
+      <OfficialFooter
+        onNavigateHome={() => navigateToPage('home')}
+        onNavigateProgram={(slug) => navigateToProgram(slug)}
+        onNavigateBlogs={() => navigateToPage('blogs')}
+        onNavigateStories={() => navigateToPage('stories')}
+        onOpenAdmin={() => navigateAdminSection('dashboard')}
+        onOpenDetailById={(detailId) => {
+          const found = HEADER_NAV_SECTIONS.flatMap((s) => s.items).find(
+            (item) => item.id === detailId
+          );
+          if (found) {
+            openComprehensiveDetail(found);
+          } else {
+            openApplyModal();
+          }
+        }}
+        onScrollToSection={(sectionId) => {
+          if (activePage !== 'home') {
+            navigateToPage('home');
+            setTimeout(() => {
+              document.getElementById(sectionId)?.scrollIntoView({ behavior: 'smooth' });
+            }, 120);
+          } else {
+            document.getElementById(sectionId)?.scrollIntoView({ behavior: 'smooth' });
+          }
+        }}
+        onApply={(courseCode, sourceContext) => openApplyModal(courseCode, sourceContext)}
+        onLeadSubmitted={() => setHasSubmittedApplication(true)}
+      />
 
       {/* Mobile Sticky Bottom Apply Bar */}
       <div
@@ -1517,15 +1598,17 @@ export default function App() {
       {/* Right-Side Floating WhatsApp & Direct Chat / Message Widget */}
       <FloatingContactWidget
         currentPageLabel={
-          activePage === 'blogs'
-            ? activeBlogSlug
-              ? `CU Blog: ${activeBlogSlug}`
-              : activeBlogCategorySlug
-                ? `CU Blogs Category: ${activeBlogCategorySlug}`
-                : 'CU Blogs'
-            : activePage === 'stories'
-              ? 'CU Learners Stories'
-              : 'CU Home Page'
+          activePage === 'program' && activeProgram
+            ? `CU Program: ${activeProgram.shortName}`
+            : activePage === 'blogs'
+              ? activeBlogSlug
+                ? `CU Blog: ${activeBlogSlug}`
+                : activeBlogCategorySlug
+                  ? `CU Blogs Category: ${activeBlogCategorySlug}`
+                  : 'CU Blogs'
+              : activePage === 'stories'
+                ? 'CU Learners Stories'
+                : 'CU Home Page'
         }
       />
 
@@ -1535,6 +1618,7 @@ export default function App() {
         onClose={() => setSelectedHeaderDetail(null)}
         onSelectItem={(item) => setSelectedHeaderDetail(item)}
         onApply={(courseCode) => openApplyModal(courseCode)}
+        onViewProgramPage={(slug) => navigateToProgram(slug)}
       />
     </div>
   );

@@ -21,15 +21,9 @@ function createFirestoreInstance(): Firestore {
   try {
     return initializeFirestore(
       app,
-      typeof window !== 'undefined'
-        ? {
-            experimentalForceLongPolling: true,
-            experimentalLongPollingOptions: { timeoutSeconds: 25 },
-            ignoreUndefinedProperties: true,
-          }
-        : {
-            ignoreUndefinedProperties: true,
-          },
+      {
+        ignoreUndefinedProperties: true,
+      },
       firebaseConfig.firestoreDatabaseId
     );
   } catch {

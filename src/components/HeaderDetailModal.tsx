@@ -1,12 +1,14 @@
 import React, { useEffect } from 'react';
 import { ArrowLeft, CheckCircle2, ChevronRight, X } from 'lucide-react';
 import { HEADER_NAV_SECTIONS, HeaderDetailItem } from '../data/headerNavData';
+import { getProgramLandingByCourseCode } from '../data/programLandingData';
 
 interface HeaderDetailModalProps {
   item: HeaderDetailItem | null;
   onClose: () => void;
   onSelectItem: (item: HeaderDetailItem) => void;
   onApply: (courseCode?: string) => void;
+  onViewProgramPage?: (slug: string) => void;
 }
 
 export const HeaderDetailModal: React.FC<HeaderDetailModalProps> = ({
@@ -14,6 +16,7 @@ export const HeaderDetailModal: React.FC<HeaderDetailModalProps> = ({
   onClose,
   onSelectItem,
   onApply,
+  onViewProgramPage,
 }) => {
   useEffect(() => {
     if (!item) return;
@@ -28,6 +31,7 @@ export const HeaderDetailModal: React.FC<HeaderDetailModalProps> = ({
 
   const parentSection = HEADER_NAV_SECTIONS.find((s) => s.id === item.sectionId);
   const siblingItems = parentSection?.items || [];
+  const matchedProgram = getProgramLandingByCourseCode(item.comprehensive.courseCode);
 
   return (
     <div
@@ -147,7 +151,19 @@ export const HeaderDetailModal: React.FC<HeaderDetailModalProps> = ({
           <p className="text-xs text-gray-600">
             Need guidance from an academic counsellor? Apply now for a free callback.
           </p>
-          <div className="flex items-center gap-2 ml-auto">
+          <div className="flex flex-wrap items-center gap-2 ml-auto">
+            {matchedProgram && onViewProgramPage && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onViewProgramPage(matchedProgram.slug);
+                }}
+                className="h-9 px-4 rounded-md border border-gray-900 bg-gray-900 text-white text-xs sm:text-sm font-medium hover:bg-gray-800 cursor-pointer whitespace-nowrap"
+              >
+                View Full Program Page
+              </button>
+            )}
             {item.brochureUrl && (
               <a
                 href={item.brochureUrl}

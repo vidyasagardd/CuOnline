@@ -8,6 +8,10 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { BLOG_ARTICLES_LIST } from './src/data/landingPagesData.ts';
+import {
+  getProgramLandingBySlug,
+  PROGRAM_LANDING_PAGES,
+} from './src/data/programLandingData.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -328,9 +332,9 @@ async function verifyAdminRequest(
 }
 
 function getServerSupabaseClient() {
-  const serviceRoleKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
-  if (!serviceRoleKey) return null;
-  return createClient(SUPABASE_URL, serviceRoleKey, {
+  const raw = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim().replace(/^["']|["']$/g, '');
+  if (!raw || raw.length < 20 || /^MY_/i.test(raw)) return null;
+  return createClient(SUPABASE_URL, raw, {
     auth: { persistSession: false, autoRefreshToken: false },
   });
 }
@@ -412,6 +416,63 @@ async function injectSeoMeta(
     title = 'Learners Stories | Online Chandigarh University';
     description =
       'Read verified alumni reviews and career success stories from Online Chandigarh University MBA, BBA, BCA, MCA, BA/MA JMC, and M.Sc. graduates.';
+  } else if (normalizedPath.startsWith('/programs/')) {
+    const slug = normalizedPath.slice('/programs/'.length).trim();
+    const matchedProgram = getProgramLandingBySlug(slug);
+    if (matchedProgram) {
+      title = matchedProgram.metaTitle;
+      description = matchedProgram.metaDescription;
+      ogImage = `${baseUrl}${matchedProgram.heroImage}`;
+      canonicalUrl = `${baseUrl}/programs/${matchedProgram.slug}`;
+
+      const schemas: object[] = [
+        {
+          '@context': 'https://schema.org',
+          '@type': 'Course',
+          name: matchedProgram.title,
+          description: matchedProgram.metaDescription,
+          provider: {
+            '@type': 'EducationalOrganization',
+            name: 'Chandigarh University Online',
+            sameAs: `${baseUrl}/`,
+          },
+        },
+        {
+          '@context': 'https://schema.org',
+          '@type': 'BreadcrumbList',
+          itemListElement: [
+            { '@type': 'ListItem', position: 1, name: 'Home', item: `${baseUrl}/` },
+            {
+              '@type': 'ListItem',
+              position: 2,
+              name: matchedProgram.shortName,
+              item: canonicalUrl,
+            },
+          ],
+        },
+      ];
+
+      if (matchedProgram.faqs.length > 0) {
+        schemas.push({
+          '@context': 'https://schema.org',
+          '@type': 'FAQPage',
+          mainEntity: matchedProgram.faqs.map((f) => ({
+            '@type': 'Question',
+            name: f.question,
+            acceptedAnswer: { '@type': 'Answer', text: f.answer },
+          })),
+        });
+      }
+
+      const safeProgramJsonLd = JSON.stringify(schemas).replace(/<\/script/gi, '<\\/script');
+      jsonLdScript = `<script id="cuol-blog-jsonld" type="application/ld+json">${safeProgramJsonLd}</script>`;
+    } else {
+      statusCode = 404;
+      title = 'Program Not Found | Online Chandigarh';
+      description = 'The requested online degree program page could not be found.';
+      robots = 'noindex, nofollow';
+      canonicalUrl = null;
+    }
   } else if (normalizedPath === '/blogs') {
     title = 'Blogs & Career Insights | Online Chandigarh University';
     description =
@@ -773,6 +834,208 @@ async function startServer(): Promise<void> {
     });
   });
 
+  // Public Student Lead submission route (bypasses RLS via server service_role when configured)
+  app.post('/api/leads', async (req: Request, res: Response) => {
+    const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
+    if (!checkAuthRateLimit(`lead-submit:${clientIp}`, 20, 10 * 60_000)) {
+      res.status(429).json({
+        error: 'Too many enquiries submitted from this connection. Please wait a few minutes and try again.',
+      });
+      return;
+    }
+
+    const sb = getServerSupabaseClient();
+    if (!sb) {
+      res.status(503).json({ fallbackToClient: true });
+      return;
+    }
+
+    const body = (req.body || {}) as {
+      fullName?: unknown;
+      mobile?: unknown;
+      email?: unknown;
+      qualification?: unknown;
+      course?: unknown;
+      consent?: unknown;
+      sourceContext?: {
+        sourceType?: unknown;
+        sourcePage?: unknown;
+        sourceBlogTitle?: unknown;
+        sourceBlogSlug?: unknown;
+        formName?: unknown;
+      };
+      sourceUrl?: unknown;
+      utm?: {
+        utm_source?: unknown;
+        utm_medium?: unknown;
+        utm_campaign?: unknown;
+      };
+      message?: unknown;
+    };
+
+    const cleanName = typeof body.fullName === 'string' ? body.fullName.trim().slice(0, 120) : '';
+    const cleanMobile =
+      typeof body.mobile === 'string' ? body.mobile.replace(/\D/g, '').slice(0, 10) : '';
+    const cleanEmail =
+      typeof body.email === 'string' ? body.email.trim().toLowerCase().slice(0, 160) : '';
+    const cleanQualification =
+      (typeof body.qualification === 'string' ? body.qualification.trim().slice(0, 120) : '') ||
+      'Not Specified';
+    const cleanCourse = typeof body.course === 'string' ? body.course.trim().slice(0, 120) : '';
+    const hasConsent = Boolean(body.consent);
+
+    if (cleanName.length < 2) {
+      res.status(400).json({ error: 'Please enter your full name.' });
+      return;
+    }
+    if (!/^[6-9]\d{9}$/.test(cleanMobile)) {
+      res.status(400).json({ error: 'Please enter a valid 10-digit Indian mobile number.' });
+      return;
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      res.status(400).json({ error: 'Please enter a valid email address.' });
+      return;
+    }
+    if (!cleanCourse) {
+      res.status(400).json({ error: 'Please select your preferred course.' });
+      return;
+    }
+    if (!hasConsent) {
+      res.status(400).json({ error: 'Please provide consent so a counsellor can contact you.' });
+      return;
+    }
+
+    const src = body.sourceContext || {};
+    const rawSourceType = typeof src.sourceType === 'string' ? src.sourceType.trim() : 'website';
+    const sourceType = ['website', 'blog', 'landing_page'].includes(rawSourceType)
+      ? rawSourceType
+      : 'website';
+    const sourcePage =
+      (typeof src.sourcePage === 'string' ? src.sourcePage.trim().slice(0, 240) : '') || '/';
+    const formName =
+      (typeof src.formName === 'string' ? src.formName.trim().slice(0, 120) : '') ||
+      'Website Apply Form';
+    const sourceBlogTitle =
+      typeof src.sourceBlogTitle === 'string' && src.sourceBlogTitle.trim()
+        ? src.sourceBlogTitle.trim().slice(0, 180)
+        : null;
+    const sourceBlogSlug =
+      typeof src.sourceBlogSlug === 'string' && src.sourceBlogSlug.trim()
+        ? src.sourceBlogSlug.trim().slice(0, 128)
+        : null;
+    const rawSourceUrl =
+      typeof body.sourceUrl === 'string' && /^https?:\/\//i.test(body.sourceUrl.trim())
+        ? body.sourceUrl.trim().slice(0, 500)
+        : '';
+    const utmSource =
+      typeof body.utm?.utm_source === 'string' && body.utm.utm_source.trim()
+        ? body.utm.utm_source.trim().slice(0, 100)
+        : null;
+    const utmMedium =
+      typeof body.utm?.utm_medium === 'string' && body.utm.utm_medium.trim()
+        ? body.utm.utm_medium.trim().slice(0, 100)
+        : null;
+    const utmCampaign =
+      typeof body.utm?.utm_campaign === 'string' && body.utm.utm_campaign.trim()
+        ? body.utm.utm_campaign.trim().slice(0, 100)
+        : null;
+    const summaryMessage =
+      typeof body.message === 'string' && body.message.trim()
+        ? body.message.trim().slice(0, 1500)
+        : `University: Online Chandigarh (cu) | Qualification: ${cleanQualification} | Source Type: ${sourceType} | Source Page: ${sourcePage} | Form: ${formName}`;
+
+    const extendedPayload: Record<string, unknown> = {
+      name: cleanName,
+      email: cleanEmail,
+      phone: cleanMobile,
+      course: cleanCourse,
+      qualification: cleanQualification,
+      city: 'Not Specified',
+      website_source: 'chandigarhadmission.online',
+      university_name: 'Online Chandigarh',
+      university_slug: 'cu',
+      source_type: sourceType,
+      source_page: sourcePage,
+      source_url: rawSourceUrl,
+      source_blog_title: sourceBlogTitle,
+      source_blog_slug: sourceBlogSlug,
+      form_name: formName,
+      status: 'New',
+      consent: true,
+      utm_source: utmSource,
+      utm_medium: utmMedium,
+      utm_campaign: utmCampaign,
+      message: summaryMessage,
+    };
+
+    try {
+      const extRes = await sb.from('leads').insert([extendedPayload]);
+      if (!extRes.error) {
+        res.status(200).json({ ok: true, schemaMode: 'extended' });
+        return;
+      }
+
+      const errCode = (extRes.error as { code?: string }).code || '';
+      const errMsg = extRes.error.message || '';
+      const isMissingColumnError =
+        errCode === '42703' ||
+        errCode === 'PGRST204' ||
+        /column .* does not exist/i.test(errMsg) ||
+        /could not find the .* column/i.test(errMsg);
+
+      if (isMissingColumnError) {
+        const legacyPayload: Record<string, unknown> = {
+          name: cleanName,
+          email: cleanEmail,
+          phone: cleanMobile,
+          course: cleanCourse,
+          city: 'Not Specified',
+          website_source: 'chandigarhadmission.online',
+          message: summaryMessage,
+        };
+        let lastLegErr: { code?: string; message?: string; details?: string } | null = null;
+        for (let attempt = 0; attempt < 4; attempt++) {
+          const legacyRes = await sb.from('leads').insert([legacyPayload]);
+          if (!legacyRes.error) {
+            res.status(200).json({ ok: true, schemaMode: 'legacy' });
+            return;
+          }
+          lastLegErr = legacyRes.error as { code?: string; message?: string; details?: string };
+          const legMsg = lastLegErr.message || '';
+          const legCode = lastLegErr.code || '';
+          const missingColMatch =
+            legMsg.match(/could not find the ['"]?([a-z0-9_]+)['"]? column/i) ||
+            legMsg.match(/column ['"]?([a-z0-9_]+)['"]? (?:of relation .* )?does not exist/i);
+          const isLegMissingCol =
+            legCode === '42703' || legCode === 'PGRST204' || Boolean(missingColMatch);
+          if (isLegMissingCol && missingColMatch?.[1] && missingColMatch[1] in legacyPayload) {
+            delete legacyPayload[missingColMatch[1]];
+            continue;
+          }
+          break;
+        }
+        res.status(502).json({
+          fallbackToClient: true,
+          code: lastLegErr?.code || '',
+          error:
+            lastLegErr?.message ||
+            lastLegErr?.details ||
+            'Unable to save your enquiry right now.',
+        });
+        return;
+      }
+
+      const extDetails = (extRes.error as { details?: string }).details || '';
+      res.status(502).json({
+        fallbackToClient: true,
+        code: errCode,
+        error: errMsg || extDetails || 'Unable to save your enquiry right now.',
+      });
+    } catch {
+      res.status(502).json({ fallbackToClient: true, error: 'Unable to reach lead database right now.' });
+    }
+  });
+
   // Protected Admin Leads API backed by Supabase service_role (never exposed to browser)
   app.get('/api/admin/leads', async (req: Request, res: Response) => {
     const adminUser = await verifyAdminRequest(req);
@@ -966,6 +1229,10 @@ async function startServer(): Promise<void> {
     const catSlugs = Array.from(new Set(blogs.map((b) => b.categorySlug).filter(Boolean)));
     const urls = [
       { loc: `${baseUrl}/`, priority: '1.0' },
+      ...PROGRAM_LANDING_PAGES.map((p) => ({
+        loc: `${baseUrl}/programs/${p.slug}`,
+        priority: '0.9',
+      })),
       { loc: `${baseUrl}/learners-stories`, priority: '0.8' },
       { loc: `${baseUrl}/blogs`, priority: '0.9' },
       ...catSlugs.map((cat) => ({
