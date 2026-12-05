@@ -19,6 +19,7 @@ export const AdminMedia: React.FC<AdminMediaProps> = ({ mediaItems }) => {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [brokenIds, setBrokenIds] = useState<Record<string, boolean>>({});
 
   const handleFileUpload = async (files: FileList | null) => {
     if (!files?.length) return;
@@ -49,6 +50,15 @@ export const AdminMedia: React.FC<AdminMediaProps> = ({ mediaItems }) => {
       setError(err instanceof Error ? err.message : 'Unable to add image URL.');
     } finally {
       setBusy(false);
+    }
+  };
+
+  const handleDeleteMedia = async (id: string) => {
+    setError('');
+    try {
+      await deleteMediaItem(id);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to delete media item.');
     }
   };
 
@@ -84,7 +94,11 @@ export const AdminMedia: React.FC<AdminMediaProps> = ({ mediaItems }) => {
             multiple
             accept="image/jpeg,image/png,image/webp,image/gif"
             className="hidden"
-            onChange={(e) => void handleFileUpload(e.target.files)}
+            onChange={(e) => {
+              const files = e.target.files;
+              void handleFileUpload(files);
+              e.currentTarget.value = '';
+            }}
           />
           <Upload className="w-7 h-7 text-[#d01d21] mb-2" />
           <p className="text-sm font-bold text-gray-900">
@@ -141,11 +155,18 @@ export const AdminMedia: React.FC<AdminMediaProps> = ({ mediaItems }) => {
             key={item.id}
             className="bg-white rounded-xl border border-gray-200 overflow-hidden shadow-sm flex flex-col justify-between"
           >
-            <img
-              src={item.url}
-              alt={item.altText || item.title}
-              className="w-full h-40 object-cover bg-gray-100"
-            />
+            {brokenIds[item.id] ? (
+              <div className="w-full h-40 bg-gray-100 flex items-center justify-center text-xs text-gray-400 px-3 text-center">
+                Image preview unavailable
+              </div>
+            ) : (
+              <img
+                src={item.url}
+                alt={item.altText || item.title}
+                onError={() => setBrokenIds((prev) => ({ ...prev, [item.id]: true }))}
+                className="w-full h-40 object-cover bg-gray-100"
+              />
+            )}
             <div className="p-3 space-y-2">
               <p className="text-xs font-bold text-gray-900 truncate">{item.title}</p>
               {item.altText && (
@@ -175,7 +196,7 @@ export const AdminMedia: React.FC<AdminMediaProps> = ({ mediaItems }) => {
                 </button>
                 <button
                   type="button"
-                  onClick={() => void deleteMediaItem(item.id)}
+                  onClick={() => void handleDeleteMedia(item.id)}
                   className="text-gray-400 hover:text-[#d01d21] cursor-pointer"
                   aria-label="Delete media item"
                 >

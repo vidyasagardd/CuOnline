@@ -29,7 +29,7 @@ export const AdminCategories: React.FC<AdminCategoriesProps> = ({ categories }) 
     setErrorMsg('');
     try {
       await saveCategory(name, slug, description, editingId);
-      setFeedback(editingId ? 'Category updated in Cloud Firestore.' : 'Category created.');
+      setFeedback(editingId ? 'Category updated.' : 'Category created.');
       setEditingId(null);
       setName('');
       setSlug('');

@@ -12,6 +12,22 @@ import {
   getProgramLandingBySlug,
   PROGRAM_LANDING_PAGES,
 } from './src/data/programLandingData.ts';
+import {
+  addServerMediaUrl,
+  deleteServerAuthor,
+  deleteServerBlog,
+  deleteServerCategory,
+  deleteServerMediaItem,
+  readCmsStore,
+  resolveUploadedFilePath,
+  saveServerCmsSettings,
+  saveUploadedMediaBinary,
+  slugifyServerCms,
+  updateServerBlogStatus,
+  upsertServerAuthor,
+  upsertServerBlog,
+  upsertServerCategory,
+} from './src/server/cmsFileStore.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -175,7 +191,39 @@ async function fetchPublicBlogsForSeo(): Promise<SeoBlogDoc[]> {
     metaDescription: b.metaDescription,
   }));
 
-  if (!firebaseCfg) return defaults;
+  const serverPublished: SeoBlogDoc[] = readCmsStore()
+    .blogs.filter((b) => b.status === 'published')
+    .map((b) => ({
+      id: b.id,
+      slug: b.slug || b.id,
+      title: b.title,
+      category: b.category,
+      categorySlug: b.categorySlug || slugifyServer(b.category),
+      date: b.date,
+      author: b.author,
+      excerpt: b.excerpt,
+      featuredImage: b.featuredImage,
+      metaTitle: b.metaTitle,
+      metaDescription: b.metaDescription,
+      canonicalUrl: b.canonicalUrl,
+      robotsMeta: b.robotsMeta,
+      ogTitle: b.ogTitle,
+      ogDescription: b.ogDescription,
+      ogImage: b.ogImage,
+      publishedAt: b.publishedAt,
+      updatedAt: b.updatedAt,
+      faqs: b.faqs,
+    }));
+
+  const mergeWithServerAndDefaults = (firestoreBlogs: SeoBlogDoc[]): SeoBlogDoc[] => {
+    const mergedMap = new Map<string, SeoBlogDoc>();
+    for (const d of defaults) mergedMap.set(d.id, d);
+    for (const fsBlog of firestoreBlogs) mergedMap.set(fsBlog.id, fsBlog);
+    for (const srvBlog of serverPublished) mergedMap.set(srvBlog.id, srvBlog);
+    return Array.from(mergedMap.values());
+  };
+
+  if (!firebaseCfg) return mergeWithServerAndDefaults([]);
 
   try {
     const controller = new AbortController();
@@ -205,7 +253,7 @@ async function fetchPublicBlogsForSeo(): Promise<SeoBlogDoc[]> {
     });
     clearTimeout(timeoutId);
 
-    if (!res.ok) return defaults;
+    if (!res.ok) return mergeWithServerAndDefaults([]);
     const rows = (await res.json()) as Array<{
       document?: {
         name: string;
@@ -263,10 +311,9 @@ async function fetchPublicBlogsForSeo(): Promise<SeoBlogDoc[]> {
       });
     }
 
-    const ids = new Set(firestoreBlogs.map((b) => b.id));
-    return [...firestoreBlogs, ...defaults.filter((b) => !ids.has(b.id))];
+    return mergeWithServerAndDefaults(firestoreBlogs);
   } catch {
-    return defaults;
+    return mergeWithServerAndDefaults([]);
   }
 }
 
@@ -497,7 +544,11 @@ async function injectSeoMeta(
       description = matched.metaDescription || matched.excerpt;
       ogType = 'article';
       robots = matched.robotsMeta || 'index, follow';
-      ogImage = matched.ogImage || matched.featuredImage || '';
+      const rawOgImg = matched.ogImage || matched.featuredImage || '';
+      ogImage =
+        rawOgImg.startsWith('/') && !rawOgImg.startsWith('//')
+          ? `${baseUrl}${rawOgImg}`
+          : rawOgImg;
       canonicalUrl = matched.canonicalUrl || `${baseUrl}/blogs/${matched.slug}`;
 
       const schemas: object[] = [
@@ -617,10 +668,275 @@ async function startServer(): Promise<void> {
     }
     next();
   });
-  app.use(express.json({ limit: '256kb' }));
+  // Serve uploaded CMS images publicly with strict filename & MIME validation
+  app.get('/cms-uploads/:filename', (req: Request, res: Response) => {
+    const resolved = resolveUploadedFilePath(String(req.params.filename || ''));
+    if (!resolved) {
+      res.status(404).end();
+      return;
+    }
+    res.setHeader('Content-Type', resolved.mimeType);
+    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    res.sendFile(resolved.filePath);
+  });
+
+  // Dedicated 8mb JSON parser for authenticated admin media upload route
+  app.post(
+    '/api/admin/cms/media/upload',
+    express.json({ limit: '8mb' }),
+    async (req: Request, res: Response) => {
+      const adminUser = await verifyAdminRequest(req);
+      if (!adminUser) {
+        res.status(401).json({ error: 'Unauthorized: Valid verified Admin token required.' });
+        return;
+      }
+
+      const fileName =
+        typeof req.body?.fileName === 'string' ? req.body.fileName.trim() : 'image.webp';
+      const mimeType =
+        typeof req.body?.mimeType === 'string' ? req.body.mimeType.trim().toLowerCase() : '';
+      const rawData = typeof req.body?.dataBase64 === 'string' ? req.body.dataBase64.trim() : '';
+      const altText = typeof req.body?.altText === 'string' ? req.body.altText : '';
+      const title = typeof req.body?.title === 'string' ? req.body.title : '';
+      const width = typeof req.body?.width === 'number' ? req.body.width : 0;
+      const height = typeof req.body?.height === 'number' ? req.body.height : 0;
+
+      if (!rawData) {
+        res.status(400).json({ error: 'No image data received.' });
+        return;
+      }
+
+      const dataUrlMatch = rawData.match(/^data:([^;]+);base64,(.+)$/i);
+      const base64Body = dataUrlMatch ? dataUrlMatch[2] : rawData;
+      const effectiveMime = dataUrlMatch ? dataUrlMatch[1].toLowerCase() : mimeType;
+
+      try {
+        const buffer = Buffer.from(base64Body, 'base64');
+        const item = saveUploadedMediaBinary({
+          buffer,
+          originalName: fileName,
+          declaredMime: effectiveMime,
+          altText,
+          title,
+          width,
+          height,
+          uploadedByUid: adminUser.uid,
+        });
+        res.status(200).json({ item });
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : 'Unable to process image upload.',
+        });
+      }
+    }
+  );
+
+  app.use(express.json({ limit: '512kb' }));
 
   app.get(['/api/health', '/healthz'], (_req: Request, res: Response) => {
     res.status(200).json({ ok: true });
+  });
+
+  // Public CMS read endpoint (strictly published blogs + categories + authors + settings)
+  app.get('/api/cms/public', (_req: Request, res: Response) => {
+    const store = readCmsStore();
+    res.status(200).json({
+      blogs: store.blogs.filter((b) => b.status === 'published'),
+      categories: store.categories,
+      authors: store.authors,
+      settings: store.settings,
+    });
+  });
+
+  // Admin CMS endpoints (supports both Supabase Auth JWT & Firebase ID Token via verifyAdminRequest)
+  app.get('/api/admin/cms/bootstrap', async (req: Request, res: Response) => {
+    const adminUser = await verifyAdminRequest(req);
+    if (!adminUser) {
+      res.status(401).json({ error: 'Unauthorized: Valid verified Admin token required.' });
+      return;
+    }
+    const store = readCmsStore();
+    res.status(200).json(store);
+  });
+
+  app.get('/api/admin/cms/check-slug/:slug', async (req: Request, res: Response) => {
+    const adminUser = await verifyAdminRequest(req);
+    if (!adminUser) {
+      res.status(401).json({ error: 'Unauthorized' });
+      return;
+    }
+    const clean = slugifyServerCms(String(req.params.slug || ''), 90);
+    if (!clean) {
+      res.status(200).json({ exists: false });
+      return;
+    }
+    const store = readCmsStore();
+    const exists =
+      BLOG_ARTICLES_LIST.some((b) => b.id === clean) ||
+      store.blogs.some((b) => b.id === clean || b.slug === clean);
+    res.status(200).json({ exists });
+  });
+
+  app.post('/api/admin/cms/blogs', async (req: Request, res: Response) => {
+    const adminUser = await verifyAdminRequest(req);
+    if (!adminUser) {
+      res.status(401).json({ error: 'Unauthorized: Admin sign-in is required.' });
+      return;
+    }
+    try {
+      const saved = upsertServerBlog(req.body || {}, adminUser.uid);
+      res.status(200).json({ blog: saved });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Unable to save blog post.',
+      });
+    }
+  });
+
+  app.patch('/api/admin/cms/blogs/:id/status', async (req: Request, res: Response) => {
+    const adminUser = await verifyAdminRequest(req);
+    if (!adminUser) {
+      res.status(401).json({ error: 'Unauthorized: Admin sign-in is required.' });
+      return;
+    }
+    try {
+      const updated = updateServerBlogStatus(
+        String(req.params.id || ''),
+        req.body?.status,
+        req.body?.fallbackPost,
+        adminUser.uid
+      );
+      if (!updated) {
+        res.status(404).json({ error: 'Blog post not found.' });
+        return;
+      }
+      res.status(200).json({ blog: updated });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Unable to update blog status.',
+      });
+    }
+  });
+
+  app.delete('/api/admin/cms/blogs/:id', async (req: Request, res: Response) => {
+    const adminUser = await verifyAdminRequest(req);
+    if (!adminUser) {
+      res.status(401).json({ error: 'Unauthorized: Admin sign-in is required.' });
+      return;
+    }
+    deleteServerBlog(String(req.params.id || ''));
+    res.status(200).json({ ok: true });
+  });
+
+  app.post('/api/admin/cms/categories', async (req: Request, res: Response) => {
+    const adminUser = await verifyAdminRequest(req);
+    if (!adminUser) {
+      res.status(401).json({ error: 'Unauthorized: Admin sign-in is required.' });
+      return;
+    }
+    try {
+      const category = upsertServerCategory({
+        existingId: req.body?.existingId,
+        name: String(req.body?.name || ''),
+        slug: req.body?.slug ? String(req.body.slug) : undefined,
+        description: req.body?.description ? String(req.body.description) : '',
+      });
+      res.status(200).json({ category });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Unable to save category.',
+      });
+    }
+  });
+
+  app.delete('/api/admin/cms/categories/:id', async (req: Request, res: Response) => {
+    const adminUser = await verifyAdminRequest(req);
+    if (!adminUser) {
+      res.status(401).json({ error: 'Unauthorized' });
+      return;
+    }
+    deleteServerCategory(String(req.params.id || ''));
+    res.status(200).json({ ok: true });
+  });
+
+  app.post('/api/admin/cms/authors', async (req: Request, res: Response) => {
+    const adminUser = await verifyAdminRequest(req);
+    if (!adminUser) {
+      res.status(401).json({ error: 'Unauthorized: Admin sign-in is required.' });
+      return;
+    }
+    try {
+      const author = upsertServerAuthor({
+        id: req.body?.id,
+        name: String(req.body?.name || ''),
+        role: req.body?.role ? String(req.body.role) : '',
+        bio: req.body?.bio ? String(req.body.bio) : '',
+        email: req.body?.email ? String(req.body.email) : '',
+        avatarUrl: req.body?.avatarUrl ? String(req.body.avatarUrl) : '',
+      });
+      res.status(200).json({ author });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Unable to save author.',
+      });
+    }
+  });
+
+  app.delete('/api/admin/cms/authors/:id', async (req: Request, res: Response) => {
+    const adminUser = await verifyAdminRequest(req);
+    if (!adminUser) {
+      res.status(401).json({ error: 'Unauthorized' });
+      return;
+    }
+    deleteServerAuthor(String(req.params.id || ''));
+    res.status(200).json({ ok: true });
+  });
+
+  app.post('/api/admin/cms/media/url', async (req: Request, res: Response) => {
+    const adminUser = await verifyAdminRequest(req);
+    if (!adminUser) {
+      res.status(401).json({ error: 'Unauthorized: Admin sign-in is required.' });
+      return;
+    }
+    try {
+      const item = addServerMediaUrl({
+        url: String(req.body?.url || ''),
+        title: String(req.body?.title || ''),
+        altText: String(req.body?.altText || ''),
+        uploadedByUid: adminUser.uid,
+      });
+      res.status(200).json({ item });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Unable to save media URL.',
+      });
+    }
+  });
+
+  app.delete('/api/admin/cms/media/:id', async (req: Request, res: Response) => {
+    const adminUser = await verifyAdminRequest(req);
+    if (!adminUser) {
+      res.status(401).json({ error: 'Unauthorized' });
+      return;
+    }
+    deleteServerMediaItem(String(req.params.id || ''));
+    res.status(200).json({ ok: true });
+  });
+
+  app.put('/api/admin/cms/settings', async (req: Request, res: Response) => {
+    const adminUser = await verifyAdminRequest(req);
+    if (!adminUser) {
+      res.status(401).json({ error: 'Unauthorized: Admin sign-in is required.' });
+      return;
+    }
+    try {
+      const settings = saveServerCmsSettings(req.body || {});
+      res.status(200).json({ settings });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Unable to save settings.',
+      });
+    }
   });
 
   // Immediately send a one-time approval code to the hidden administrator email (never exposed in response)

@@ -30,7 +30,7 @@ export const AdminAuthors: React.FC<AdminAuthorsProps> = ({ authors }) => {
     setErrorMsg('');
     try {
       await saveAuthor({ id: editingId, name, role, bio, email, avatarUrl });
-      setFeedback(editingId ? 'Author profile updated.' : 'Author added to Cloud Firestore.');
+      setFeedback(editingId ? 'Author profile updated.' : 'Author added.');
       setEditingId(null);
       setName('');
       setRole('');

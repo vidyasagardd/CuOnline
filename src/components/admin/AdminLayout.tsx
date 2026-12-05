@@ -1,6 +1,5 @@
 import React, { useRef, useState } from 'react';
 import {
-  AlertCircle,
   ArrowLeft,
   BookOpen,
   ExternalLink,
@@ -34,15 +33,6 @@ import { UNIVERSITY_INFO } from '../../data/cuolData';
 import type { AdminRouteSection } from '../../types/cms';
 
 type AuthPanelMode = 'login' | 'signin' | 'forgot';
-
-const FIRESTORE_CMS_SECTIONS: AdminRouteSection[] = [
-  'blogs',
-  'blog-editor',
-  'categories',
-  'authors',
-  'media',
-  'settings',
-];
 
 function getAlternateGmailVariant(email: string): string | null {
   const clean = email.trim().toLowerCase();
@@ -939,9 +929,6 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
     </div>
   );
 
-  const needsGoogleForSection =
-    hasSupabaseAuth && !hasFirebaseAuth && FIRESTORE_CMS_SECTIONS.includes(currentSection);
-
   return (
     <div className="min-h-screen bg-[#f4f6f9] flex">
       {/* Desktop Sidebar */}
@@ -999,26 +986,6 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
         </header>
 
         <main className="flex-1 p-4 sm:p-6 lg:px-7 lg:py-6 max-w-[1440px] w-full mx-auto space-y-5">
-          {needsGoogleForSection && (
-            <div className="rounded-xl bg-amber-50 border border-amber-200 p-4 flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-start gap-2.5 text-xs sm:text-sm text-amber-950">
-                <AlertCircle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
-                <span>
-                  Blog publishing &amp; CMS writes use Firestore security rules. Connect your owner
-                  Google session once to create, edit, or delete blog posts (Supabase Leads are
-                  already active).
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={handleGoogleSignIn}
-                disabled={submittingAuth}
-                className="px-3.5 py-2 rounded-lg bg-[#d01d21] hover:bg-[#b2171b] text-white text-xs font-bold cursor-pointer shrink-0 disabled:opacity-60"
-              >
-                {submittingAuth ? 'Connecting...' : 'Connect Google Session'}
-              </button>
-            </div>
-          )}
           {children}
         </main>
       </div>

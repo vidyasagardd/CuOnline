@@ -372,10 +372,11 @@ export default function App() {
     };
   }, []);
 
-  // Subscribe to full admin CMS collections only when authenticated via Firebase Owner session
+  // Subscribe to full admin CMS collections whenever owner is authenticated (Firebase or Supabase)
   useEffect(() => {
-    if (!hasFirebaseAuth) {
+    if (!isAdmin) {
       setAdminBlogs(publicBlogs);
+      setMediaItems([]);
       return;
     }
     const unsubAllBlogs = subscribeAdminAllBlogs(setAdminBlogs);
@@ -384,7 +385,7 @@ export default function App() {
       unsubAllBlogs();
       unsubMedia();
     };
-  }, [hasFirebaseAuth, publicBlogs]);
+  }, [isAdmin, hasFirebaseAuth, publicBlogs]);
 
   useEffect(() => {
     const handleClickOutside = (e: MouseEvent) => {

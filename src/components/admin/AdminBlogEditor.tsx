@@ -106,6 +106,8 @@ export const AdminBlogEditor: React.FC<AdminBlogEditorProps> = ({
   const editorRef = useRef<HTMLDivElement | null>(null);
   const savedRangeRef = useRef<Range | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const modalFileInputRef = useRef<HTMLInputElement | null>(null);
+  const errorBannerRef = useRef<HTMLDivElement | null>(null);
   const faqSectionRef = useRef<HTMLDivElement | null>(null);
   const scheduleInputRef = useRef<HTMLInputElement | null>(null);
   const textColorInputRef = useRef<HTMLInputElement | null>(null);
@@ -176,12 +178,18 @@ export const AdminBlogEditor: React.FC<AdminBlogEditorProps> = ({
     existingPost?.featuredImageTitle || ''
   );
   const [showUrlInput, setShowUrlInput] = useState(false);
+  const [featuredImageLoadError, setFeaturedImageLoadError] = useState(false);
   const [uploadingImage, setUploadingImage] = useState(false);
   const [showMediaModal, setShowMediaModal] = useState<'featured' | 'inline' | null>(null);
+  const [modalBusy, setModalBusy] = useState(false);
+  const [modalError, setModalError] = useState('');
+  const [modalImageUrl, setModalImageUrl] = useState('');
+  const [modalImageAlt, setModalImageAlt] = useState('');
 
   const [showLinkPrompt, setShowLinkPrompt] = useState(false);
   const [linkUrlInput, setLinkUrlInput] = useState('https://');
   const [linkTextInput, setLinkTextInput] = useState('');
+  const [linkError, setLinkError] = useState('');
 
   // Screenshot 1 Lead Capture Form Modal State
   const [showLeadFormModal, setShowLeadFormModal] = useState(false);
@@ -230,6 +238,10 @@ export const AdminBlogEditor: React.FC<AdminBlogEditorProps> = ({
       editorRef.current.innerHTML = contentHtml;
     }
   }, [sourceMode, existingPost?.id]);
+
+  useEffect(() => {
+    setFeaturedImageLoadError(false);
+  }, [featuredImage]);
 
   // Close editor menu dropdown on Escape or outside click
   useEffect(() => {
@@ -308,16 +320,57 @@ export const AdminBlogEditor: React.FC<AdminBlogEditorProps> = ({
     [contentHtml]
   );
 
+  const showEditorError = (msg: string) => {
+    setErrorMsg(msg);
+    setSuccessMsg('');
+    window.setTimeout(() => {
+      errorBannerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 40);
+  };
+
   const syncFromEditable = () => {
     if (editorRef.current) {
       setContentHtml(editorRef.current.innerHTML);
     }
   };
 
+  const captureEditorSelection = () => {
+    if (sourceMode || !editorRef.current || typeof window === 'undefined') return;
+    const sel = window.getSelection();
+    if (sel && sel.rangeCount > 0) {
+      const range = sel.getRangeAt(0);
+      if (editorRef.current.contains(range.commonAncestorContainer)) {
+        savedRangeRef.current = range.cloneRange();
+      }
+    }
+  };
+
+  const restoreEditorSelection = () => {
+    if (sourceMode || !editorRef.current || typeof window === 'undefined') return;
+    editorRef.current.focus();
+    const sel = window.getSelection();
+    if (!sel) return;
+    if (
+      savedRangeRef.current &&
+      editorRef.current.contains(savedRangeRef.current.commonAncestorContainer)
+    ) {
+      sel.removeAllRanges();
+      sel.addRange(savedRangeRef.current);
+      return;
+    }
+    const endRange = document.createRange();
+    endRange.selectNodeContents(editorRef.current);
+    endRange.collapse(false);
+    sel.removeAllRanges();
+    sel.addRange(endRange);
+    savedRangeRef.current = endRange.cloneRange();
+  };
+
   const execFormat = (command: string, value?: string) => {
     if (sourceMode) return;
-    editorRef.current?.focus();
+    restoreEditorSelection();
     document.execCommand(command, false, value);
+    captureEditorSelection();
     syncFromEditable();
   };
 
@@ -326,12 +379,36 @@ export const AdminBlogEditor: React.FC<AdminBlogEditorProps> = ({
       setContentHtml((prev) => `${prev}\n${snippet}`);
       return;
     }
-    editorRef.current?.focus();
+    restoreEditorSelection();
     const ok = document.execCommand('insertHTML', false, snippet);
     if (!ok && editorRef.current) {
       editorRef.current.innerHTML += snippet;
     }
+    captureEditorSelection();
     syncFromEditable();
+  };
+
+  const openMediaPickerModal = (target: 'featured' | 'inline') => {
+    if (target === 'inline') {
+      captureEditorSelection();
+    }
+    setModalError('');
+    setModalImageUrl('');
+    setModalImageAlt('');
+    setShowMediaModal(target);
+  };
+
+  const openLinkPromptBar = () => {
+    captureEditorSelection();
+    setLinkError('');
+    if (!showLinkPrompt && !sourceMode && typeof window !== 'undefined') {
+      const sel = window.getSelection();
+      const selectedText = sel ? sel.toString().trim() : '';
+      if (selectedText) {
+        setLinkTextInput(selectedText);
+      }
+    }
+    setShowLinkPrompt((prev) => !prev);
   };
 
   const handleInsertTable = () => {
@@ -352,21 +429,12 @@ export const AdminBlogEditor: React.FC<AdminBlogEditorProps> = ({
     const safeLabel = escapeAttr(ctaText || 'Apply Now');
     const safeProgram = escapeAttr(recommendedProgram || 'Online MBA');
     insertHtmlSnippet(
-      `<div data-cms-block="cta" data-course-code="${safeCourse}" data-cta-label="${safeLabel}" class="my-5 rounded-xl border border-[#dc2626]/30 bg-red-50/70 p-4 text-center"><p><strong>CTA Block: ${safeProgram}</strong> — Renders interactive "${safeLabel}" button on published article.</p></div><p></p>`
+      `<div data-cms-block="cta" data-course-code="${safeCourse}" data-cta-label="${safeLabel}" contenteditable="false" class="my-5 relative rounded-xl border border-[#dc2626]/30 bg-red-50/70 p-4 pr-20 text-center"><button type="button" data-cms-remove="1" class="absolute top-2.5 right-2.5 px-2 py-0.5 rounded bg-black/75 hover:bg-[#dc2626] text-white text-[11px] font-semibold cursor-pointer">Remove</button><p><strong>CTA Block: ${safeProgram}</strong> — Renders interactive "${safeLabel}" button on published article.</p></div><p></p>`
     );
   };
 
   const handleInsertLeadFormBlock = () => {
-    // Capture current editor caret selection before opening the modal
-    if (!sourceMode && editorRef.current) {
-      const sel = window.getSelection();
-      if (sel && sel.rangeCount > 0) {
-        const range = sel.getRangeAt(0);
-        if (editorRef.current.contains(range.commonAncestorContainer)) {
-          savedRangeRef.current = range.cloneRange();
-        }
-      }
-    }
+    captureEditorSelection();
     setLeadFormHeadline('');
     setLeadFormSubtext('');
     setLeadFormButtonText('');
@@ -390,7 +458,7 @@ export const AdminBlogEditor: React.FC<AdminBlogEditorProps> = ({
       ? `<p class="mt-1.5 text-xs sm:text-sm text-[#cbd5e1] leading-relaxed text-center mb-5">${safeSubtext}</p>`
       : '';
 
-    const leadCardHtml = `<div data-cms-block="lead-form" data-course-code="${safeCourse}" data-form-headline="${safeHeadline}" data-form-subtext="${safeSubtext}" data-form-button="${safeButton}" contenteditable="false" class="my-6 relative w-full overflow-hidden rounded-2xl bg-[#0e1b33] px-5 py-6 sm:px-8 sm:py-8 shadow-xl select-none"><div aria-hidden="true" class="pointer-events-none absolute -top-12 -right-8 h-40 w-40 rounded-full bg-[#242040]/65">&nbsp;</div><div class="relative z-10"><h3 class="text-xl sm:text-[26px] font-bold text-white tracking-tight text-center m-0">${safeHeadline}</h3>${subtextHtml}<div class="mt-5 grid grid-cols-1 sm:grid-cols-2 gap-3.5 text-left"><div class="w-full h-11 rounded-lg bg-[#f8fafc] border border-gray-200 px-3.5 flex items-center text-sm text-gray-500">Your Name *</div><div class="w-full h-11 rounded-lg bg-[#f8fafc] border border-gray-200 px-3.5 flex items-center text-sm text-gray-500">Phone Number *</div><div class="w-full h-11 rounded-lg bg-[#f8fafc] border border-gray-200 px-3.5 flex items-center text-sm text-gray-500">Email Address *</div><div class="w-full h-11 rounded-lg bg-[#f8fafc] border border-gray-200 px-3.5 flex items-center justify-between text-sm text-gray-800"><span>Select Course *</span><span class="text-gray-600 text-xs">▾</span></div></div><div class="mt-3.5 w-full h-12 rounded-lg bg-[#dc2626] text-white font-bold text-sm sm:text-base flex items-center justify-center">${safeButton}</div></div></div>`;
+    const leadCardHtml = `<div data-cms-block="lead-form" data-course-code="${safeCourse}" data-form-headline="${safeHeadline}" data-form-subtext="${safeSubtext}" data-form-button="${safeButton}" contenteditable="false" class="my-6 relative w-full overflow-hidden rounded-2xl bg-[#0e1b33] px-5 py-6 sm:px-8 sm:py-8 shadow-xl select-none"><button type="button" data-cms-remove="1" class="absolute top-3 right-3 z-20 px-2.5 py-1 rounded-md bg-white/15 hover:bg-[#dc2626] text-white text-[11px] font-semibold cursor-pointer">Remove</button><div aria-hidden="true" class="pointer-events-none absolute -top-12 -right-8 h-40 w-40 rounded-full bg-[#242040]/65">&nbsp;</div><div class="relative z-10"><h3 class="text-xl sm:text-[26px] font-bold text-white tracking-tight text-center m-0">${safeHeadline}</h3>${subtextHtml}<div class="mt-5 grid grid-cols-1 sm:grid-cols-2 gap-3.5 text-left"><div class="w-full h-11 rounded-lg bg-[#f8fafc] border border-gray-200 px-3.5 flex items-center text-sm text-gray-500">Your Name *</div><div class="w-full h-11 rounded-lg bg-[#f8fafc] border border-gray-200 px-3.5 flex items-center text-sm text-gray-500">Phone Number *</div><div class="w-full h-11 rounded-lg bg-[#f8fafc] border border-gray-200 px-3.5 flex items-center text-sm text-gray-500">Email Address *</div><div class="w-full h-11 rounded-lg bg-[#f8fafc] border border-gray-200 px-3.5 flex items-center justify-between text-sm text-gray-800"><span>Select Course *</span><span class="text-gray-600 text-xs">▾</span></div></div><div class="mt-3.5 w-full h-12 rounded-lg bg-[#dc2626] text-white font-bold text-sm sm:text-base flex items-center justify-center">${safeButton}</div></div></div>`;
 
     setShowLeadFormModal(false);
 
@@ -444,14 +512,84 @@ export const AdminBlogEditor: React.FC<AdminBlogEditorProps> = ({
     setErrorMsg('');
     setUploadingImage(true);
     try {
-      const item = await uploadCmsMediaFile(file, featuredImageAlt || title);
+      const item = await uploadCmsMediaFile(file, featuredImageAlt || title || file.name);
       setFeaturedImage(item.url);
-      if (!featuredImageAlt) setFeaturedImageAlt(item.altText || title);
+      setFeaturedImageLoadError(false);
+      if (!featuredImageAlt) setFeaturedImageAlt(item.altText || title || item.title);
       if (!featuredImageTitle) setFeaturedImageTitle(item.title);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Image upload failed.');
+      showEditorError(err instanceof Error ? err.message : 'Image upload failed.');
     } finally {
       setUploadingImage(false);
+    }
+  };
+
+  const handleModalFileUpload = async (file: File) => {
+    setModalError('');
+    setModalBusy(true);
+    try {
+      const altHint = modalImageAlt.trim() || featuredImageAlt || title || file.name;
+      const item = await uploadCmsMediaFile(file, altHint);
+      if (showMediaModal === 'featured') {
+        setFeaturedImage(item.url);
+        setFeaturedImageLoadError(false);
+        if (!featuredImageAlt) setFeaturedImageAlt(item.altText || title || item.title);
+        if (!featuredImageTitle) setFeaturedImageTitle(item.title);
+      } else {
+        const safeAlt = escapeAttr(modalImageAlt.trim() || item.altText || item.title);
+        insertHtmlSnippet(
+          `<p><img src="${escapeAttr(item.url)}" alt="${safeAlt}" class="rounded-lg max-w-full h-auto my-4" /></p><p></p>`
+        );
+      }
+      setShowMediaModal(null);
+    } catch (err) {
+      setModalError(err instanceof Error ? err.message : 'Image upload failed.');
+    } finally {
+      setModalBusy(false);
+    }
+  };
+
+  const handleModalUrlInsert = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanUrl = modalImageUrl.trim();
+    if (!isSafeHttpOrRelativeUrl(cleanUrl, true)) {
+      setModalError('Enter a valid image URL starting with https://, http://, or /.');
+      return;
+    }
+    setModalError('');
+    const altVal = modalImageAlt.trim() || title.trim() || 'Blog image';
+    if (showMediaModal === 'featured') {
+      setFeaturedImage(cleanUrl);
+      setFeaturedImageLoadError(false);
+      if (!featuredImageAlt && modalImageAlt.trim()) {
+        setFeaturedImageAlt(modalImageAlt.trim());
+      }
+    } else {
+      insertHtmlSnippet(
+        `<p><img src="${escapeAttr(cleanUrl)}" alt="${escapeAttr(altVal)}" class="rounded-lg max-w-full h-auto my-4" /></p><p></p>`
+      );
+    }
+    setShowMediaModal(null);
+  };
+
+  const handleAutoFillSeo = () => {
+    const cleanTitle = title.trim();
+    const cleanExcerpt = excerpt.trim();
+    if (cleanTitle && !metaTitle.trim()) {
+      setMetaTitle(cleanTitle.slice(0, 60));
+    }
+    if (cleanExcerpt && !metaDescription.trim()) {
+      setMetaDescription(cleanExcerpt.slice(0, 160));
+    } else if (cleanTitle && !metaDescription.trim()) {
+      setMetaDescription(
+        `Read complete details on ${cleanTitle} including eligibility, fees, syllabus, and career scope at Online Chandigarh University.`.slice(
+          0,
+          160
+        )
+      );
+    }
+    if (!focusKeyword.trim() && cleanTitle) {
+      setFocusKeyword(cleanTitle.split(':')[0].split('|')[0].trim().slice(0, 50));
     }
   };
 
@@ -527,41 +665,48 @@ export const AdminBlogEditor: React.FC<AdminBlogEditorProps> = ({
     const cleanSlug = existingPost ? existingPost.id : slugifyText(slug || cleanTitle, 90);
     const primaryCategory =
       selectedCategories[0] || categories[0]?.name || 'Career Guidance';
+    const isDraftSave = targetStatus === 'draft';
 
     if (cleanTitle.length < 5 || cleanTitle.length > 180) {
-      setErrorMsg('Blog Title (H1) must be between 5 and 180 characters.');
+      showEditorError('Blog Title (H1) must be between 5 and 180 characters.');
       return;
     }
-    if (cleanExcerpt.length < 10 || cleanExcerpt.length > 500) {
-      setErrorMsg('Short Description / Excerpt must be between 10 and 500 characters.');
+    if (!isDraftSave && (cleanExcerpt.length < 10 || cleanExcerpt.length > 500)) {
+      showEditorError('Short Description / Excerpt must be between 10 and 500 characters.');
       return;
     }
-    if (selectedCategories.length === 0) {
-      setErrorMsg('Please select at least one category under Categories *.');
+    if (!isDraftSave && selectedCategories.length === 0) {
+      showEditorError('Please select at least one category under Categories *.');
       return;
     }
     if (!cleanSlug || !/^[a-zA-Z0-9_-]{1,128}$/.test(cleanSlug)) {
-      setErrorMsg('Please provide a valid lowercase hyphenated URL slug.');
+      showEditorError('Please provide a valid lowercase hyphenated URL slug.');
       return;
     }
     if (!existingPost && slugTaken) {
-      setErrorMsg(`Slug "/blogs/${cleanSlug}" already exists. Please customize the URL slug.`);
+      showEditorError(`Slug "/blogs/${cleanSlug}" already exists. Please customize the URL slug.`);
       return;
     }
     if (targetStatus === 'scheduled' && !scheduledAt) {
       setStatus('scheduled');
-      setErrorMsg('Please pick a Scheduled Date & Time under Publish Settings before scheduling.');
-      window.setTimeout(() => scheduleInputRef.current?.focus(), 60);
+      showEditorError('Please pick a Scheduled Date & Time under Publish Settings before scheduling.');
+      window.setTimeout(() => {
+        scheduleInputRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        scheduleInputRef.current?.focus();
+      }, 60);
       return;
     }
     if (canonicalUrl.trim() && !isSafeHttpOrRelativeUrl(canonicalUrl.trim(), false)) {
-      setErrorMsg('Canonical URL must start with https://, http://, or /.');
+      showEditorError('Canonical URL must start with https://, http://, or /.');
       return;
     }
     if (featuredImage.trim() && !isSafeHttpOrRelativeUrl(featuredImage.trim(), true)) {
-      setErrorMsg('Feature Image URL must be a valid https://, http://, /, or uploaded image.');
+      showEditorError('Feature Image URL must be a valid https://, http://, /, or uploaded image.');
       return;
     }
+
+    const effectiveExcerpt =
+      cleanExcerpt.length >= 10 ? cleanExcerpt : `${cleanTitle} — Draft article.`.slice(0, 500);
 
     setSaving(true);
     try {
@@ -589,7 +734,7 @@ export const AdminBlogEditor: React.FC<AdminBlogEditorProps> = ({
         date: existingPost?.date,
         author: resolvedAuthor,
         authorId: authorId || authors.find((a) => a.name === resolvedAuthor)?.id || undefined,
-        excerpt: cleanExcerpt,
+        excerpt: effectiveExcerpt,
         featuredImage: featuredImage.trim() || undefined,
         featuredImageAlt: featuredImageAlt.trim() || undefined,
         featuredImageTitle: featuredImageTitle.trim() || undefined,
@@ -618,12 +763,12 @@ export const AdminBlogEditor: React.FC<AdminBlogEditorProps> = ({
       setStatus(targetStatus);
       setSuccessMsg(
         targetStatus === 'published'
-          ? 'Blog published live to Cloud Firestore!'
+          ? 'Blog published live!'
           : `Blog saved with status: ${targetStatus.replace('_', ' ')}.`
       );
       onSaved(savedSlug, targetStatus);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to save blog post.');
+      showEditorError(err instanceof Error ? err.message : 'Failed to save blog post.');
     } finally {
       setSaving(false);
     }
@@ -694,24 +839,26 @@ export const AdminBlogEditor: React.FC<AdminBlogEditorProps> = ({
         </div>
       </div>
 
-      {errorMsg && (
-        <div className="rounded-xl bg-red-50 border border-red-200 px-4 py-3 text-xs sm:text-sm text-[#dc2626] flex items-center justify-between gap-2">
-          <span>{errorMsg}</span>
-          <button
-            type="button"
-            onClick={() => setErrorMsg('')}
-            className="text-red-500 hover:text-red-700 cursor-pointer"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-      )}
-      {successMsg && (
-        <div className="rounded-xl bg-emerald-50 border border-emerald-200 px-4 py-3 text-xs sm:text-sm text-emerald-800 flex items-center gap-2">
-          <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-          <span>{successMsg}</span>
-        </div>
-      )}
+      <div ref={errorBannerRef}>
+        {errorMsg && (
+          <div className="rounded-xl bg-red-50 border border-red-200 px-4 py-3 text-xs sm:text-sm text-[#dc2626] flex items-center justify-between gap-2">
+            <span>{errorMsg}</span>
+            <button
+              type="button"
+              onClick={() => setErrorMsg('')}
+              className="text-red-500 hover:text-red-700 cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
+        {successMsg && (
+          <div className="rounded-xl bg-emerald-50 border border-emerald-200 px-4 py-3 text-xs sm:text-sm text-emerald-800 flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+            <span>{successMsg}</span>
+          </div>
+        )}
+      </div>
 
       {/* Two-Column CMS Workspace */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
@@ -777,7 +924,7 @@ export const AdminBlogEditor: React.FC<AdminBlogEditorProps> = ({
               <div className="flex items-center gap-3 text-xs font-medium text-gray-500">
                 <button
                   type="button"
-                  onClick={() => setShowMediaModal('featured')}
+                  onClick={() => openMediaPickerModal('featured')}
                   className="hover:text-[#dc2626] cursor-pointer"
                 >
                   Media Library
@@ -800,17 +947,30 @@ export const AdminBlogEditor: React.FC<AdminBlogEditorProps> = ({
               className="hidden"
               onChange={(e) => {
                 const file = e.target.files?.[0];
+                e.currentTarget.value = '';
                 if (file) void handleUploadFeaturedFile(file);
               }}
             />
 
             {featuredImage ? (
               <div className="relative rounded-xl overflow-hidden border border-gray-200 bg-gray-100">
-                <img
-                  src={featuredImage}
-                  alt={featuredImageAlt || title}
-                  className="w-full max-h-[260px] object-cover"
-                />
+                {featuredImageLoadError ? (
+                  <div className="w-full h-44 bg-amber-50 flex flex-col items-center justify-center p-4 text-center">
+                    <p className="text-xs font-semibold text-amber-900">
+                      Unable to preview this image URL
+                    </p>
+                    <p className="text-[11px] text-amber-700 mt-1 truncate max-w-full">
+                      {featuredImage}
+                    </p>
+                  </div>
+                ) : (
+                  <img
+                    src={featuredImage}
+                    alt={featuredImageAlt || title}
+                    onError={() => setFeaturedImageLoadError(true)}
+                    className="w-full max-h-[260px] object-cover"
+                  />
+                )}
                 <div className="absolute top-2.5 right-2.5 flex items-center gap-1.5">
                   <button
                     type="button"
@@ -821,7 +981,10 @@ export const AdminBlogEditor: React.FC<AdminBlogEditorProps> = ({
                   </button>
                   <button
                     type="button"
-                    onClick={() => setFeaturedImage('')}
+                    onClick={() => {
+                      setFeaturedImage('');
+                      setFeaturedImageLoadError(false);
+                    }}
                     className="rounded-lg bg-black/70 text-white p-1.5 hover:bg-black cursor-pointer"
                     aria-label="Remove featured image"
                   >
@@ -1016,7 +1179,7 @@ export const AdminBlogEditor: React.FC<AdminBlogEditorProps> = ({
                               <button
                                 type="button"
                                 onClick={() => {
-                                  setShowLinkPrompt(true);
+                                  openLinkPromptBar();
                                   setOpenMenu(null);
                                 }}
                                 className="w-full text-left px-3 py-1.5 hover:bg-gray-50 cursor-pointer"
@@ -1026,12 +1189,12 @@ export const AdminBlogEditor: React.FC<AdminBlogEditorProps> = ({
                               <button
                                 type="button"
                                 onClick={() => {
-                                  setShowMediaModal('inline');
+                                  openMediaPickerModal('inline');
                                   setOpenMenu(null);
                                 }}
                                 className="w-full text-left px-3 py-1.5 hover:bg-gray-50 cursor-pointer"
                               >
-                                Image from Library
+                                Upload / Insert Image
                               </button>
                               <button
                                 type="button"
@@ -1308,7 +1471,7 @@ export const AdminBlogEditor: React.FC<AdminBlogEditorProps> = ({
               <div className="px-3 py-2 border-b border-gray-100 flex flex-wrap items-center gap-2 text-gray-700">
                 <button
                   type="button"
-                  onClick={() => setShowLinkPrompt((prev) => !prev)}
+                  onClick={openLinkPromptBar}
                   title="Insert / Edit Link"
                   className="p-1.5 rounded hover:bg-gray-100 cursor-pointer"
                 >
@@ -1324,8 +1487,8 @@ export const AdminBlogEditor: React.FC<AdminBlogEditorProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setShowMediaModal('inline')}
-                  title="Insert Image"
+                  onClick={() => openMediaPickerModal('inline')}
+                  title="Upload / Insert Image"
                   className="p-1.5 rounded hover:bg-gray-100 cursor-pointer"
                 >
                   <ImageIcon className="w-4 h-4" />
@@ -1408,39 +1571,60 @@ export const AdminBlogEditor: React.FC<AdminBlogEditorProps> = ({
               </div>
 
               {showLinkPrompt && (
-                <div className="border-b border-gray-200 bg-amber-50/70 px-4 py-2.5 flex flex-wrap items-center gap-2">
-                  <input
-                    type="text"
-                    value={linkTextInput}
-                    onChange={(e) => setLinkTextInput(e.target.value)}
-                    placeholder="Anchor text (e.g. Explore Online MBA)"
-                    className="h-8 rounded border border-gray-300 px-2.5 text-xs bg-white flex-1 min-w-[160px]"
-                  />
-                  <input
-                    type="url"
-                    value={linkUrlInput}
-                    onChange={(e) => setLinkUrlInput(e.target.value)}
-                    placeholder="https://..."
-                    className="h-8 rounded border border-gray-300 px-2.5 text-xs bg-white flex-1 min-w-[200px]"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const cleanHref = linkUrlInput.trim();
-                      if (/^https?:\/\/|^\/(?!\/)|^#/i.test(cleanHref)) {
+                <div className="border-b border-gray-200 bg-amber-50/70 px-4 py-2.5 space-y-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      type="text"
+                      value={linkTextInput}
+                      onChange={(e) => setLinkTextInput(e.target.value)}
+                      placeholder="Anchor text (e.g. Explore Online MBA)"
+                      className="h-8 rounded border border-gray-300 px-2.5 text-xs bg-white flex-1 min-w-[160px]"
+                    />
+                    <input
+                      type="text"
+                      value={linkUrlInput}
+                      onChange={(e) => {
+                        setLinkUrlInput(e.target.value);
+                        if (linkError) setLinkError('');
+                      }}
+                      placeholder="https://... or /programs/online-mba"
+                      className="h-8 rounded border border-gray-300 px-2.5 text-xs bg-white flex-1 min-w-[200px]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const cleanHref = linkUrlInput.trim();
+                        if (!/^https?:\/\/|^\/(?!\/)|^#/i.test(cleanHref)) {
+                          setLinkError('Link URL must start with https://, http://, /, or #.');
+                          return;
+                        }
                         const safeText = escapeAttr(linkTextInput.trim() || cleanHref);
                         const safeHref = escapeAttr(cleanHref);
                         insertHtmlSnippet(
                           `<a href="${safeHref}" target="_blank" rel="noopener noreferrer">${safeText}</a> `
                         );
-                      }
-                      setShowLinkPrompt(false);
-                      setLinkTextInput('');
-                    }}
-                    className="px-3 py-1 rounded bg-[#dc2626] text-white text-xs font-semibold cursor-pointer"
-                  >
-                    Insert Link
-                  </button>
+                        setLinkError('');
+                        setShowLinkPrompt(false);
+                        setLinkTextInput('');
+                        setLinkUrlInput('https://');
+                      }}
+                      className="px-3 py-1 rounded bg-[#dc2626] text-white text-xs font-semibold cursor-pointer"
+                    >
+                      Insert Link
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowLinkPrompt(false);
+                        setLinkError('');
+                      }}
+                      className="p-1 text-gray-500 hover:text-gray-800 cursor-pointer"
+                      aria-label="Close link bar"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                  {linkError && <p className="text-[11px] font-medium text-[#dc2626]">{linkError}</p>}
                 </div>
               )}
 
@@ -1458,6 +1642,22 @@ export const AdminBlogEditor: React.FC<AdminBlogEditorProps> = ({
                   contentEditable
                   suppressContentEditableWarning
                   onInput={syncFromEditable}
+                  onMouseUp={captureEditorSelection}
+                  onKeyUp={captureEditorSelection}
+                  onBlur={captureEditorSelection}
+                  onClick={(e) => {
+                    const target = e.target as HTMLElement | null;
+                    const removeBtn = target?.closest('[data-cms-remove="1"]');
+                    if (removeBtn) {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      const blockEl = removeBtn.closest('[data-cms-block]');
+                      if (blockEl) {
+                        blockEl.remove();
+                        syncFromEditable();
+                      }
+                    }
+                  }}
                   onKeyDown={(e) => {
                     if (e.altKey && e.key === '0') {
                       e.preventDefault();
@@ -1616,9 +1816,19 @@ export const AdminBlogEditor: React.FC<AdminBlogEditorProps> = ({
         <div className="lg:col-span-4 space-y-6">
           {/* Card 1: SEO & Meta */}
           <section className="bg-white rounded-xl border border-gray-200 p-5 shadow-[0_1px_2px_rgba(0,0,0,0.03)] space-y-4">
-            <div className="flex items-center gap-2.5 border-b border-gray-100 pb-3.5">
-              <Search className="w-4 h-4 text-[#dc2626] shrink-0" />
-              <h3 className="text-[15px] font-bold text-[#111827]">SEO &amp; Meta</h3>
+            <div className="flex items-center justify-between gap-2 border-b border-gray-100 pb-3.5">
+              <div className="flex items-center gap-2.5">
+                <Search className="w-4 h-4 text-[#dc2626] shrink-0" />
+                <h3 className="text-[15px] font-bold text-[#111827]">SEO &amp; Meta</h3>
+              </div>
+              <button
+                type="button"
+                onClick={handleAutoFillSeo}
+                className="text-[11px] font-semibold text-[#dc2626] hover:underline inline-flex items-center gap-1 cursor-pointer"
+              >
+                <Sparkles className="w-3 h-3" />
+                <span>Auto-fill</span>
+              </button>
             </div>
 
             <div>
@@ -2183,6 +2393,17 @@ export const AdminBlogEditor: React.FC<AdminBlogEditorProps> = ({
 
           {/* Stacked Action Buttons matching Screenshot 5 */}
           <div className="space-y-3 pt-1">
+            {errorMsg && (
+              <div className="rounded-lg bg-red-50 border border-red-200 px-3 py-2 text-xs text-[#dc2626]">
+                {errorMsg}
+              </div>
+            )}
+            {successMsg && (
+              <div className="rounded-lg bg-emerald-50 border border-emerald-200 px-3 py-2 text-xs text-emerald-800">
+                {successMsg}
+              </div>
+            )}
+
             <button
               type="button"
               disabled={saving}
@@ -2216,19 +2437,21 @@ export const AdminBlogEditor: React.FC<AdminBlogEditorProps> = ({
         </div>
       </div>
 
-      {/* Media Library Picker Modal */}
+      {/* Media Library Picker & Direct Upload Modal */}
       {showMediaModal && (
         <div
           className="fixed inset-0 z-50 bg-black/55 flex items-center justify-center p-4"
           onClick={() => setShowMediaModal(null)}
         >
           <div
-            className="bg-white rounded-xl max-w-3xl w-full max-h-[80vh] flex flex-col overflow-hidden shadow-2xl"
+            className="bg-white rounded-xl max-w-3xl w-full max-h-[85vh] flex flex-col overflow-hidden shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="px-5 py-3.5 border-b border-gray-200 flex items-center justify-between">
               <h3 className="text-sm font-bold text-gray-900">
-                Select Image from Media Library
+                {showMediaModal === 'featured'
+                  ? 'Upload or Select Feature Image'
+                  : 'Upload or Insert Image into Content'}
               </h3>
               <button
                 type="button"
@@ -2238,43 +2461,121 @@ export const AdminBlogEditor: React.FC<AdminBlogEditorProps> = ({
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="p-5 overflow-y-auto grid grid-cols-2 sm:grid-cols-3 gap-4">
-              {mediaItems.length === 0 ? (
-                <p className="col-span-full text-xs text-gray-500 py-8 text-center">
-                  No uploaded images yet. Drag &amp; drop an image into Feature Image or upload via
-                  Media Library.
-                </p>
-              ) : (
-                mediaItems.map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => {
-                      if (showMediaModal === 'featured') {
-                        setFeaturedImage(item.url);
-                        if (item.altText) setFeaturedImageAlt(item.altText);
-                        setFeaturedImageTitle(item.title);
-                      } else {
-                        const safeAlt = escapeAttr(item.altText || item.title);
-                        insertHtmlSnippet(
-                          `<p><img src="${escapeAttr(item.url)}" alt="${safeAlt}" class="rounded-lg max-w-full h-auto my-4" /></p>`
-                        );
-                      }
-                      setShowMediaModal(null);
-                    }}
-                    className="group text-left rounded-lg border border-gray-200 overflow-hidden hover:border-[#dc2626] cursor-pointer"
-                  >
-                    <img
-                      src={item.url}
-                      alt={item.altText || item.title}
-                      className="w-full h-28 object-cover bg-gray-100"
-                    />
-                    <div className="p-2">
-                      <p className="text-xs font-semibold text-gray-800 truncate">{item.title}</p>
-                    </div>
-                  </button>
-                ))
+
+            <div className="p-5 overflow-y-auto space-y-5">
+              {modalError && (
+                <div className="rounded-lg bg-red-50 border border-red-200 px-3.5 py-2.5 text-xs text-[#dc2626]">
+                  {modalError}
+                </div>
               )}
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div
+                  onDragOver={(e) => e.preventDefault()}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    const file = e.dataTransfer.files?.[0];
+                    if (file) void handleModalFileUpload(file);
+                  }}
+                  onClick={() => modalFileInputRef.current?.click()}
+                  className="border-2 border-dashed border-gray-200 rounded-xl p-4 text-center cursor-pointer hover:border-[#dc2626]/60 bg-gray-50/70 flex flex-col items-center justify-center"
+                >
+                  <input
+                    ref={modalFileInputRef}
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp,image/gif"
+                    className="hidden"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      e.currentTarget.value = '';
+                      if (file) void handleModalFileUpload(file);
+                    }}
+                  />
+                  <CloudUpload className="w-7 h-7 text-[#dc2626] mb-1.5" />
+                  <p className="text-xs font-bold text-gray-900">
+                    {modalBusy ? 'Uploading & Optimizing...' : 'Upload Image File'}
+                  </p>
+                  <p className="text-[11px] text-gray-500 mt-0.5">
+                    Drag &amp; drop or browse (JPG, PNG, WEBP, GIF · Max 5 MB)
+                  </p>
+                </div>
+
+                <form
+                  onSubmit={handleModalUrlInsert}
+                  className="rounded-xl border border-gray-200 p-4 space-y-2.5 bg-white"
+                >
+                  <p className="text-xs font-bold text-gray-900">Or Paste Image URL</p>
+                  <input
+                    type="text"
+                    value={modalImageUrl}
+                    onChange={(e) => setModalImageUrl(e.target.value)}
+                    placeholder="https://... or /assets/..."
+                    className="w-full h-9 rounded-lg border border-gray-200 px-3 text-xs focus:outline-none focus:border-[#dc2626]"
+                  />
+                  <input
+                    type="text"
+                    value={modalImageAlt}
+                    onChange={(e) => setModalImageAlt(e.target.value)}
+                    placeholder="Image Alt Text (SEO)"
+                    className="w-full h-9 rounded-lg border border-gray-200 px-3 text-xs focus:outline-none focus:border-[#dc2626]"
+                  />
+                  <button
+                    type="submit"
+                    disabled={modalBusy}
+                    className="w-full h-8 rounded-lg bg-[#dc2626] hover:bg-[#b91c1c] text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
+                  >
+                    {showMediaModal === 'featured' ? 'Use Image URL' : 'Insert Image URL'}
+                  </button>
+                </form>
+              </div>
+
+              <div>
+                <p className="text-xs font-bold uppercase tracking-wider text-gray-500 mb-3">
+                  Media Library ({mediaItems.length})
+                </p>
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-4">
+                  {mediaItems.length === 0 ? (
+                    <p className="col-span-full text-xs text-gray-500 py-6 text-center bg-gray-50 rounded-lg border border-dashed border-gray-200">
+                      No saved images yet. Upload an image above to add it to your library.
+                    </p>
+                  ) : (
+                    mediaItems.map((item) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => {
+                          if (showMediaModal === 'featured') {
+                            setFeaturedImage(item.url);
+                            setFeaturedImageLoadError(false);
+                            if (item.altText) setFeaturedImageAlt(item.altText);
+                            setFeaturedImageTitle(item.title);
+                          } else {
+                            const safeAlt = escapeAttr(
+                              modalImageAlt.trim() || item.altText || item.title
+                            );
+                            insertHtmlSnippet(
+                              `<p><img src="${escapeAttr(item.url)}" alt="${safeAlt}" class="rounded-lg max-w-full h-auto my-4" /></p><p></p>`
+                            );
+                          }
+                          setShowMediaModal(null);
+                        }}
+                        className="group text-left rounded-lg border border-gray-200 overflow-hidden hover:border-[#dc2626] cursor-pointer"
+                      >
+                        <img
+                          src={item.url}
+                          alt={item.altText || item.title}
+                          className="w-full h-28 object-cover bg-gray-100"
+                        />
+                        <div className="p-2">
+                          <p className="text-xs font-semibold text-gray-800 truncate">
+                            {item.title}
+                          </p>
+                        </div>
+                      </button>
+                    ))
+                  )}
+                </div>
+              </div>
             </div>
           </div>
         </div>

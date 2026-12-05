@@ -24,7 +24,7 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({ settings }) => {
     setErrorMsg('');
     try {
       await saveCmsSettings(form);
-      setSavedMsg('CMS Settings saved permanently to Cloud Firestore!');
+      setSavedMsg('CMS Settings saved!');
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to save CMS settings.');
     } finally {

@@ -126,7 +126,7 @@ export const AdminBlogsList: React.FC<AdminBlogsListProps> = ({
     try {
       await deleteBlogPost(id);
       setConfirmDeleteId(null);
-      setFeedback('Blog deleted from Firestore.');
+      setFeedback('Blog deleted.');
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to delete blog post.');
     } finally {
