@@ -94,12 +94,12 @@ export interface FacultyProfile {
 }
 
 export const GENERATED_CU_ASSETS = {
-  naacStudents: '/src/assets/images/cu_naac_students_1796205254361.jpg',
-  careerMentor: '/src/assets/images/cu_career_mentor_1796205253447.jpg',
-  campusArchitecture: '/src/assets/images/cu_campus_architecture_1796205254913.jpg',
-  lmsStudy: '/src/assets/images/cu_lms_study_1796205255429.jpg',
-  valueSmartphone: '/src/assets/images/cu_value_smartphone_1796205255674.jpg',
-  featuresStudent: '/src/assets/images/cu_features_student_1796205256311.jpg',
+  naacStudents: '/images/cu_naac_students_1796205254361.jpg',
+  careerMentor: '/images/cu_career_mentor_1796205253447.jpg',
+  campusArchitecture: '/images/cu_campus_architecture_1796205254913.jpg',
+  lmsStudy: '/images/cu_lms_study_1796205255429.jpg',
+  valueSmartphone: '/images/cu_value_smartphone_1796205255674.jpg',
+  featuresStudent: '/images/cu_features_student_1796205256311.jpg',
 };
 
 export const WES_BANNER_COPY = {

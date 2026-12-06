@@ -529,7 +529,8 @@ export const AdminBlogEditor: React.FC<AdminBlogEditorProps> = ({
     setModalBusy(true);
     try {
       const altHint = modalImageAlt.trim() || featuredImageAlt || title || file.name;
-      const item = await uploadCmsMediaFile(file, altHint);
+      const targetMaxBytes = showMediaModal === 'inline' ? 75_000 : 210_000;
+      const item = await uploadCmsMediaFile(file, altHint, targetMaxBytes);
       if (showMediaModal === 'featured') {
         setFeaturedImage(item.url);
         setFeaturedImageLoadError(false);

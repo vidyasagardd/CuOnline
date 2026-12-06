@@ -41,6 +41,7 @@ import {
   subscribeCmsSettings,
   subscribeMediaLibrary,
   subscribePublicPublishedBlogs,
+  syncLocalCmsToFirestore,
 } from './services/cmsService';
 import { BLOG_ARTICLES_LIST } from './data/landingPagesData';
 import type {
@@ -375,9 +376,12 @@ export default function App() {
   // Subscribe to full admin CMS collections whenever owner is authenticated (Firebase or Supabase)
   useEffect(() => {
     if (!isAdmin) {
-      setAdminBlogs(publicBlogs);
+      setAdminBlogs([]);
       setMediaItems([]);
       return;
+    }
+    if (hasFirebaseAuth) {
+      void syncLocalCmsToFirestore();
     }
     const unsubAllBlogs = subscribeAdminAllBlogs(setAdminBlogs);
     const unsubMedia = subscribeMediaLibrary(setMediaItems);
@@ -385,7 +389,7 @@ export default function App() {
       unsubAllBlogs();
       unsubMedia();
     };
-  }, [isAdmin, hasFirebaseAuth, publicBlogs]);
+  }, [isAdmin, hasFirebaseAuth]);
 
   useEffect(() => {
     const handleClickOutside = (e: MouseEvent) => {

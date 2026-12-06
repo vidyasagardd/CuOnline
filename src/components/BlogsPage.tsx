@@ -889,33 +889,64 @@ export const BlogsPage: React.FC<BlogsPageProps> = ({
           {/* Featured Editorial Spotlight */}
           {spotlightArticle && (
             <div className="mb-8 rounded-xl border border-gray-200 bg-white overflow-hidden shadow-sm grid grid-cols-1 lg:grid-cols-12">
-              <div className="lg:col-span-5 bg-gradient-to-br from-[#d01d21] to-[#8a1114] text-white p-7 sm:p-9 flex flex-col justify-between">
-                <div>
-                  <span className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider bg-white/15 px-3 py-1 rounded">
-                    <BookOpen className="w-3.5 h-3.5" />
-                    Featured Guide
-                  </span>
-                  <h2 className="text-xl sm:text-2xl font-bold mt-4 leading-snug">
-                    {spotlightArticle.title}
-                  </h2>
+              {spotlightArticle.featuredImage ? (
+                <div className="lg:col-span-5 bg-gray-900 relative flex flex-col justify-between min-h-[260px]">
+                  <img
+                    src={spotlightArticle.featuredImage}
+                    alt={spotlightArticle.featuredImageAlt || spotlightArticle.title}
+                    className="w-full h-full object-cover min-h-[260px]"
+                  />
+                  <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/85 via-black/45 to-transparent p-5 text-white">
+                    <div className="flex flex-wrap items-center gap-3 text-xs text-white/95">
+                      <span className="inline-flex items-center gap-1.5 font-semibold uppercase tracking-wider bg-[#d01d21] px-2.5 py-1 rounded">
+                        <BookOpen className="w-3.5 h-3.5" />
+                        Featured Guide
+                      </span>
+                      <span className="inline-flex items-center gap-1">
+                        <Calendar className="w-3.5 h-3.5" />
+                        {spotlightArticle.date}
+                      </span>
+                      <span className="inline-flex items-center gap-1">
+                        <Clock className="w-3.5 h-3.5" />
+                        {spotlightArticle.readTime}
+                      </span>
+                    </div>
+                  </div>
                 </div>
-                <div className="pt-6 flex items-center gap-4 text-xs text-white/90">
-                  <span className="inline-flex items-center gap-1">
-                    <Calendar className="w-3.5 h-3.5" />
-                    {spotlightArticle.date}
-                  </span>
-                  <span className="inline-flex items-center gap-1">
-                    <Clock className="w-3.5 h-3.5" />
-                    {spotlightArticle.readTime}
-                  </span>
+              ) : (
+                <div className="lg:col-span-5 bg-gradient-to-br from-[#d01d21] to-[#8a1114] text-white p-7 sm:p-9 flex flex-col justify-between">
+                  <div>
+                    <span className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider bg-white/15 px-3 py-1 rounded">
+                      <BookOpen className="w-3.5 h-3.5" />
+                      Featured Guide
+                    </span>
+                    <h2 className="text-xl sm:text-2xl font-bold mt-4 leading-snug">
+                      {spotlightArticle.title}
+                    </h2>
+                  </div>
+                  <div className="pt-6 flex items-center gap-4 text-xs text-white/90">
+                    <span className="inline-flex items-center gap-1">
+                      <Calendar className="w-3.5 h-3.5" />
+                      {spotlightArticle.date}
+                    </span>
+                    <span className="inline-flex items-center gap-1">
+                      <Clock className="w-3.5 h-3.5" />
+                      {spotlightArticle.readTime}
+                    </span>
+                  </div>
                 </div>
-              </div>
+              )}
 
               <div className="lg:col-span-7 p-7 sm:p-9 flex flex-col justify-between">
                 <div>
                   <p className="text-xs font-bold uppercase tracking-wider text-[#d01d21] mb-2">
                     {spotlightArticle.category}
                   </p>
+                  {spotlightArticle.featuredImage && (
+                    <h2 className="text-xl sm:text-2xl font-bold text-gray-900 mb-3 leading-snug">
+                      {spotlightArticle.title}
+                    </h2>
+                  )}
                   <p className="text-sm sm:text-base text-gray-700 leading-relaxed mb-5">
                     {spotlightArticle.excerpt}
                   </p>

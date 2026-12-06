@@ -187,8 +187,13 @@ async function fetchPublicBlogsForSeo(): Promise<SeoBlogDoc[]> {
     date: b.date,
     author: b.author,
     excerpt: b.excerpt,
+    featuredImage: b.featuredImage,
+    ogImage: b.featuredImage,
     metaTitle: b.metaTitle,
     metaDescription: b.metaDescription,
+    publishedAt: b.createdAt,
+    updatedAt: b.updatedAt || b.createdAt,
+    faqs: b.faqs,
   }));
 
   const serverPublished: SeoBlogDoc[] = readCmsStore()
@@ -219,7 +224,23 @@ async function fetchPublicBlogsForSeo(): Promise<SeoBlogDoc[]> {
     const mergedMap = new Map<string, SeoBlogDoc>();
     for (const d of defaults) mergedMap.set(d.id, d);
     for (const fsBlog of firestoreBlogs) mergedMap.set(fsBlog.id, fsBlog);
-    for (const srvBlog of serverPublished) mergedMap.set(srvBlog.id, srvBlog);
+    for (const srvBlog of serverPublished) {
+      const existing = mergedMap.get(srvBlog.id);
+      if (!existing) {
+        mergedMap.set(srvBlog.id, srvBlog);
+        continue;
+      }
+      const existingIsFirestore = firestoreBlogs.some((f) => f.id === srvBlog.id);
+      if (existingIsFirestore) {
+        const srvTs = Date.parse(srvBlog.updatedAt || srvBlog.publishedAt || '') || 0;
+        const fsTs = Date.parse(existing.updatedAt || existing.publishedAt || '') || 0;
+        if (srvTs > fsTs + 2000) {
+          mergedMap.set(srvBlog.id, srvBlog);
+        }
+      } else {
+        mergedMap.set(srvBlog.id, srvBlog);
+      }
+    }
     return Array.from(mergedMap.values());
   };
 

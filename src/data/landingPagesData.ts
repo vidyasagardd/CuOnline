@@ -13,18 +13,26 @@ export interface LearnerStoryItem {
 export interface BlogArticleItem {
   id: string;
   title: string;
-  category: 'Career Strategy' | 'Tech & AI' | 'Analytics & MBA' | 'Credentials & NEP 2020';
+  category: string;
   date: string;
   readTime: string;
   author: string;
   excerpt: string;
+  featuredImage?: string;
+  featuredImageAlt?: string;
+  featuredImageTitle?: string;
+  contentHtml?: string;
   paragraphs: string[];
   keyTakeaways: string[];
+  faqs?: Array<{ question: string; answer: string }>;
+  tags?: string[];
+  focusKeyword?: string;
   recommendedProgram: string;
   courseCode?: string;
   metaTitle?: string;
   metaDescription?: string;
   createdAt?: string;
+  updatedAt?: string;
 }
 
 export const LEARNER_STORIES_LIST: LearnerStoryItem[] = [
@@ -175,6 +183,173 @@ export const LEARNER_STORIES_LIST: LearnerStoryItem[] = [
 ];
 
 export const BLOG_ARTICLES_LIST: BlogArticleItem[] = [
+  {
+    id: 'online-cu-review-2027-fees-courses-placements-honest-verdict',
+    title: 'Online CU Review 2027: Fees, Courses, Placements & Honest Verdict',
+    category: 'University News',
+    date: 'December 05, 2026',
+    createdAt: '2026-12-05T20:00:00.000Z',
+    updatedAt: '2026-12-05T20:00:00.000Z',
+    readTime: '9 min read',
+    author: 'Chandigarh University Online',
+    recommendedProgram: 'Online MBA & All UGC-Entitled Programs',
+    courseCode: '51605bf7-170e-477c-916d-6ab8bd653e80',
+    focusKeyword: 'Online CU Review 2027',
+    metaTitle: 'Online CU Review 2027: Fees, Courses, Placements & Honest Verdict',
+    metaDescription:
+      'Complete Online CU Review 2027 covering Chandigarh University Online UGC-DEB approval, NAAC A+ accreditation, updated UG/PG fees, LMS experience, placements, pros & cons.',
+    featuredImage: '/assets/aistudio/CU_Online_Review_2027_Banner_4b564a60.png',
+    featuredImageAlt: 'Online CU Review 2027: Fees, Courses, Placements & Honest Verdict Banner',
+    featuredImageTitle: 'Online CU Review 2027 — Fees, Courses, Placements & Honest Verdict',
+    tags: [
+      'University News',
+      'Online CU Review 2027',
+      'Online MBA',
+      'Online BCA',
+      'Chandigarh University Online',
+    ],
+    excerpt:
+      'An independent 2027 student & career review of Chandigarh University Online (CU Online): UGC-DEB validity, updated UG & PG fee structure, Harvard-backed MBA modules, 300+ hiring partners, LMS quality, and an honest verdict.',
+    contentHtml: `<h2>1. Quick Overview: Is Chandigarh University Online Worth It in 2027?</h2>
+<p>If you are a working professional, fresh 10+2 graduate, or career-switcher considering a flexible Indian degree, <strong>Chandigarh University Online (CU Online)</strong> remains one of the strongest private university options in India heading into 2027. Backed by <strong>UGC-DEB entitlement</strong>, <strong>NAAC A+ accreditation</strong>, <strong>NIRF Top 20 standing</strong>, and <strong>WES recognition</strong>, its online degrees carry legal parity with conventional on-campus degrees for private sector hiring, government exams, and higher studies.</p>
+<p>Where CU Online truly differentiates itself is affordability paired with industry-integrated learning: students can book a seat with just <strong>₹10,000</strong>, study via a 24x7 mobile-friendly LMS with live weekend classes and recorded lectures, and take proctored online exams on flexible schedules.</p>
+
+<h2>2. Accreditations, Rankings &amp; Global Recognition</h2>
+<p>Before paying any fee, degree validity is the #1 concern for online students. CU Online holds all mandatory statutory approvals and international recognitions:</p>
+<ul>
+  <li><strong>UGC-DEB Entitled:</strong> Fully approved by the University Grants Commission – Distance Education Bureau for both undergraduate and postgraduate degree programs.</li>
+  <li><strong>NAAC A+ Grade:</strong> Top-tier institutional quality rating verifying academic standards, curriculum rigor, and student support systems.</li>
+  <li><strong>NIRF Top 20 University &amp; QS World Ranked:</strong> Recognized as the #1 Private Indian University in QS World Rankings with strong international standing.</li>
+  <li><strong>WES Recognized:</strong> World Education Services recognition simplifies international credential evaluation for Canada, US, and global immigration/study pathways.</li>
+  <li><strong>Harvard Business Publishing Education (HBPE) &amp; Microsoft Content:</strong> Online MBA students access Harvard ManageMentor modules &amp; case studies, while Online MCA learners train on Microsoft cloud &amp; AI workflows.</li>
+</ul>
+
+<h2>3. Complete Online CU Courses &amp; 2027 Fee Structure</h2>
+<p>CU Online offers three career-focused undergraduate degrees (3 years / 6 semesters) and five postgraduate degrees (2 years / 4 semesters). Note that early-bird scholarship rebates significantly bring down effective total fees when you enroll before batch deadlines:</p>
+<table>
+  <thead>
+    <tr>
+      <th>Program</th>
+      <th>Duration &amp; Credits</th>
+      <th>Standard Fee</th>
+      <th>Early-Bird Scholarship Fee</th>
+      <th>Per Semester (Scholarship)</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><strong>Online MBA</strong> (20+ Specializations + Dual)</td>
+      <td>2 Years (4 Sem, 84 Credits)</td>
+      <td>₹2,20,000</td>
+      <td><strong>₹1,90,400</strong></td>
+      <td>₹47,600 / sem</td>
+    </tr>
+    <tr>
+      <td><strong>Online MCA</strong> (AI &amp; ML, Full Stack, Cloud, Agentic AI)</td>
+      <td>2 Years (4 Sem, 80 Credits)</td>
+      <td>₹1,55,000</td>
+      <td><strong>₹1,31,250</strong></td>
+      <td>₹32,813 / sem</td>
+    </tr>
+    <tr>
+      <td><strong>Online M.Sc.</strong> (Data Science / Mathematics)</td>
+      <td>2 Years (4 Sem, 84 Credits)</td>
+      <td>₹1,46,668</td>
+      <td><strong>₹1,27,500</strong></td>
+      <td>₹31,875 / sem</td>
+    </tr>
+    <tr>
+      <td><strong>Online MA</strong> (JMC / English / Economics)</td>
+      <td>2 Years (4 Sem, 80 Credits)</td>
+      <td>₹1,45,000</td>
+      <td><strong>₹75,000 – ₹1,08,750</strong></td>
+      <td>₹18,750 – ₹27,188 / sem</td>
+    </tr>
+    <tr>
+      <td><strong>Online BBA</strong> (General, ACCA &amp; Industry Tracks)</td>
+      <td>3 Years (6 Sem, 120 Credits)</td>
+      <td>₹1,75,002</td>
+      <td><strong>₹1,57,500</strong></td>
+      <td>₹26,250 / sem</td>
+    </tr>
+    <tr>
+      <td><strong>Online BCA</strong> (Full Stack, Cloud &amp; AI Readiness)</td>
+      <td>3 Years (6 Sem, 120 Credits)</td>
+      <td>₹1,77,000</td>
+      <td><strong>₹1,49,999</strong></td>
+      <td>₹25,000 / sem</td>
+    </tr>
+    <tr>
+      <td><strong>Online BA-JMC</strong> (Journalism &amp; Mass Communication)</td>
+      <td>3 Years (6 Sem, 120 Credits)</td>
+      <td>₹1,75,002</td>
+      <td><strong>₹1,31,252</strong></td>
+      <td>₹21,875 / sem</td>
+    </tr>
+  </tbody>
+</table>
+<p><strong>Payment Flexibility:</strong> Zero-cost monthly EMI plans and semester-wise payment options are available, alongside the ₹10,000 initial seat reservation amount.</p>
+
+<h2>4. LMS Quality, Classes &amp; Exam Experience</h2>
+<p>From student feedback across working professionals in IT, finance, government service, and media, CU Online’s LMS scores consistently high on usability and flexibility:</p>
+<ul>
+  <li><strong>Live + Recorded Sessions:</strong> Weekend interactive live classes with Chandigarh University faculty, backed by HD on-demand recordings inside the LMS mobile app and web portal.</li>
+  <li><strong>On-Demand Online Proctored Exams:</strong> Examinations are conducted online with AI &amp; human proctoring, removing the need to travel to physical test centers—huge for full-time employees and international learners.</li>
+  <li><strong>Dedicated Student Mentors:</strong> Each cohort is assigned an academic coordinator for ABC ID / APAAR ID linking, assignment deadlines, and project submission support.</li>
+</ul>
+
+<h2>5. Placements, Hiring Partners &amp; Career Support</h2>
+<p>Unlike passive correspondence courses, CU Online integrates career services directly into its degree roadmap. Graduates gain access to interview preparation bootcamps, resume workshops, LinkedIn portfolio clinics, and virtual placement drives featuring <strong>300+ corporate hiring partners</strong> including <strong>Google, Amazon, Cognizant, Infosys, HCL, Accenture, Flipkart, HP, and Zomato</strong>.</p>
+<p>Real alumni outcomes span roles from Software Engineers, Data Analysts, and Business Development Managers to CEOs and Central Government officers who upgraded their qualifications without resigning from full-time jobs.</p>
+
+<h2>6. Honest Verdict: Pros &amp; Cons in 2027</h2>
+<h3>What Works Great (Pros)</h3>
+<ul>
+  <li>Legitimate UGC-DEB entitlement, NAAC A+, NIRF Top 20, and WES international recognition.</li>
+  <li>20+ MBA specializations—including FinTech with Grant Thornton Bharat—and modern MCA tracks like Agentic AI &amp; Cloud Computing.</li>
+  <li>Highly competitive early-bird fees with ₹10,000 booking and semester/EMI options.</li>
+  <li>100% online exams and DigiLocker / NAD digital degree verification for hassle-free corporate onboarding.</li>
+</ul>
+<h3>Who Should Think Carefully (Cons / Trade-offs)</h3>
+<ul>
+  <li>As with every online degree, self-discipline matters—networking happens through live sessions and virtual cohorts rather than a physical campus canteen.</li>
+  <li>Students seeking traditional 2-year full-time campus hostel life or classroom-based investment banking feeder pipelines should opt for on-campus programs.</li>
+</ul>
+<p><strong>Final Rating (4.7 / 5):</strong> For working professionals, entrepreneurs, and graduates seeking an accredited, globally recognized Indian degree at high ROI without pausing their salary, Chandigarh University Online is easily one of the top choices in 2027.</p>`,
+    paragraphs: [
+      'Chandigarh University Online (CU Online) enters 2027 as one of India’s strongest UGC-DEB entitled, NAAC A+ accredited, NIRF Top 20, and WES-recognized online degree universities, offering full degree parity for corporate jobs, government exams, and global higher education.',
+      'With early-bird scholarships, UG fees start around ₹21,875–₹26,250 per semester (Online BA-JMC, BCA, BBA) while PG degrees range from ₹18,750/sem for Online MA to ₹32,813/sem for Online MCA and ₹47,600/sem for the Harvard-backed Online MBA, backed by ₹10,000 seat reservation and zero-cost EMI.',
+      'The 24x7 LMS pairs live weekend faculty sessions with recorded modules and online proctored exams, while career support connects learners to 300+ hiring partners including Google, Amazon, Cognizant, Infosys, HCL, Accenture, Flipkart, HP, and Zomato.',
+    ],
+    keyTakeaways: [
+      'UGC-DEB entitled, NAAC A+ accredited, NIRF Top 20 & WES recognized with DigiLocker NAD verification.',
+      'Early-bird 2027 fees: Online MBA ₹1,90,400 | MCA ₹1,31,250 | BCA ₹1,49,999 | BBA ₹1,57,500 (zero-cost EMI & ₹10,000 booking).',
+      '20+ MBA specializations (with Harvard Business Publishing modules) and modern MCA AI/ML, Full Stack & Agentic AI tracks.',
+      '300+ hiring partners plus online proctored exams—ideal for working professionals and career switchers.',
+    ],
+    faqs: [
+      {
+        question: 'Is a Chandigarh University Online degree valid for government jobs and abroad?',
+        answer:
+          'Yes. Chandigarh University Online degrees are UGC-DEB entitled and carry equal legal validity to conventional regular degrees for UPSC, SSC, banking, PSU recruitment, higher studies in India, and global WES credential evaluation.',
+      },
+      {
+        question: 'What are the Online CU MBA and MCA fees in 2027?',
+        answer:
+          'Under the 2027 early-bird scholarship structure, Online MBA total fee is ₹1,90,400 (₹47,600 per semester) and Online MCA is ₹1,31,250 (₹32,813 per semester), with ₹10,000 seat booking and EMI options available.',
+      },
+      {
+        question: 'Are exams at CU Online conducted completely online?',
+        answer:
+          'Yes. Semester examinations at Chandigarh University Online are conducted 100% online via remote proctoring, so students do not need to visit physical exam centers.',
+      },
+      {
+        question: 'Does CU Online provide placement assistance?',
+        answer:
+          'Yes. Learners receive resume building, mock interviews, career mentoring, and placement access across 300+ corporate hiring partners including Google, Amazon, Infosys, Cognizant, Accenture, and HCL.',
+      },
+    ],
+  },
   {
     id: 'cfa-vs-acca-vs-cma',
     title: 'CFA vs ACCA vs CMA: Which Finance Credential Fits After BBA or MCom?',

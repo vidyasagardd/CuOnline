@@ -148,6 +148,8 @@ export const DEFAULT_CMS_SETTINGS: CmsSettingsDoc = {
   globalLeadFormHeading: 'Get Free Career Counselling & Program Fee Details',
 };
 
+const LOCAL_BACKUP_KEY = 'cu_cms_local_backup_v1';
+
 interface ServerCmsCache {
   blogs: CmsBlogPost[];
   categories: BlogCategoryItem[];
@@ -156,17 +158,62 @@ interface ServerCmsCache {
   settings: CmsSettingsDoc | null;
 }
 
+function readLocalCmsBackup(): Partial<ServerCmsCache> {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = window.localStorage.getItem(LOCAL_BACKUP_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Partial<ServerCmsCache>;
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeLocalCmsBackup(next: ServerCmsCache): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const compactMedia = next.media
+      .filter((m) => m.url && !m.url.startsWith('/cms-uploads/') && m.url.length <= 220_000)
+      .slice(0, 25);
+    const payload = {
+      blogs: next.blogs.slice(0, 80),
+      categories: next.categories.slice(0, 80),
+      authors: next.authors.slice(0, 50),
+      media: compactMedia,
+      settings: next.settings,
+    };
+    window.localStorage.setItem(LOCAL_BACKUP_KEY, JSON.stringify(payload));
+  } catch {
+    // Ignore localStorage quota exceeded
+  }
+}
+
+const initialLocalBackup = readLocalCmsBackup();
+
 const serverCmsCache: ServerCmsCache = {
-  blogs: [],
-  categories: [],
-  authors: [],
-  media: [],
-  settings: null,
+  blogs: Array.isArray(initialLocalBackup.blogs) ? initialLocalBackup.blogs : [],
+  categories: Array.isArray(initialLocalBackup.categories) ? initialLocalBackup.categories : [],
+  authors: Array.isArray(initialLocalBackup.authors) ? initialLocalBackup.authors : [],
+  media: Array.isArray(initialLocalBackup.media) ? initialLocalBackup.media : [],
+  settings: initialLocalBackup.settings || null,
 };
+
+function getBlogVersionTimestamp(blog: Partial<CmsBlogPost>): number {
+  const candidates = [blog.updatedAt, blog.publishedAt, blog.createdAt];
+  for (const c of candidates) {
+    if (typeof c === 'string' && c.trim()) {
+      const parsed = Date.parse(c);
+      if (!Number.isNaN(parsed)) return parsed;
+    }
+  }
+  return typeof blog.sortTimestamp === 'number' ? blog.sortTimestamp : 0;
+}
 
 const serverCmsListeners = new Set<() => void>();
 
 function emitServerCmsChange(): void {
+  writeLocalCmsBackup(serverCmsCache);
   for (const listener of serverCmsListeners) {
     try {
       listener();
@@ -192,17 +239,29 @@ async function hydratePublicServerCms(force = false): Promise<void> {
       const data = (await res.json()) as Partial<ServerCmsCache>;
       if (Array.isArray(data.blogs)) {
         const published = data.blogs.filter((b) => b.status === 'published');
-        const drafts = serverCmsCache.blogs.filter((b) => b.status !== 'published');
         const merged = new Map<string, CmsBlogPost>();
-        for (const b of drafts) merged.set(b.id, b);
-        for (const b of published) merged.set(b.id, { ...b, fromFirestore: true });
+        for (const existing of serverCmsCache.blogs) {
+          merged.set(existing.id, existing);
+        }
+        for (const b of published) {
+          const prev = merged.get(b.id);
+          if (!prev || getBlogVersionTimestamp(b) >= getBlogVersionTimestamp(prev)) {
+            merged.set(b.id, b);
+          }
+        }
         serverCmsCache.blogs = Array.from(merged.values());
       }
-      if (Array.isArray(data.categories)) {
-        serverCmsCache.categories = data.categories.map((c) => ({ ...c, fromFirestore: true }));
+      if (Array.isArray(data.categories) && data.categories.length > 0) {
+        const bySlug = new Map<string, BlogCategoryItem>();
+        for (const c of serverCmsCache.categories) bySlug.set(c.slug, c);
+        for (const c of data.categories) bySlug.set(c.slug, c);
+        serverCmsCache.categories = Array.from(bySlug.values());
       }
-      if (Array.isArray(data.authors)) {
-        serverCmsCache.authors = data.authors.map((a) => ({ ...a, fromFirestore: true }));
+      if (Array.isArray(data.authors) && data.authors.length > 0) {
+        const byId = new Map<string, BlogAuthorItem>();
+        for (const a of serverCmsCache.authors) byId.set(a.id, a);
+        for (const a of data.authors) byId.set(a.id, a);
+        serverCmsCache.authors = Array.from(byId.values());
       }
       if (data.settings) {
         serverCmsCache.settings = data.settings;
@@ -253,16 +312,35 @@ async function hydrateAdminServerCms(): Promise<void> {
     if (!res.ok) return;
     const data = (await res.json()) as Partial<ServerCmsCache>;
     if (Array.isArray(data.blogs)) {
-      serverCmsCache.blogs = data.blogs.map((b) => ({ ...b, fromFirestore: true }));
+      const byId = new Map<string, CmsBlogPost>();
+      for (const localBlog of serverCmsCache.blogs) {
+        byId.set(localBlog.id, localBlog);
+      }
+      for (const srvBlog of data.blogs) {
+        const prev = byId.get(srvBlog.id);
+        if (!prev || getBlogVersionTimestamp(srvBlog) >= getBlogVersionTimestamp(prev)) {
+          byId.set(srvBlog.id, srvBlog);
+        }
+      }
+      serverCmsCache.blogs = Array.from(byId.values());
     }
-    if (Array.isArray(data.categories)) {
-      serverCmsCache.categories = data.categories.map((c) => ({ ...c, fromFirestore: true }));
+    if (Array.isArray(data.categories) && data.categories.length > 0) {
+      const bySlug = new Map<string, BlogCategoryItem>();
+      for (const c of serverCmsCache.categories) bySlug.set(c.slug, c);
+      for (const c of data.categories) bySlug.set(c.slug, c);
+      serverCmsCache.categories = Array.from(bySlug.values());
     }
-    if (Array.isArray(data.authors)) {
-      serverCmsCache.authors = data.authors.map((a) => ({ ...a, fromFirestore: true }));
+    if (Array.isArray(data.authors) && data.authors.length > 0) {
+      const byId = new Map<string, BlogAuthorItem>();
+      for (const a of serverCmsCache.authors) byId.set(a.id, a);
+      for (const a of data.authors) byId.set(a.id, a);
+      serverCmsCache.authors = Array.from(byId.values());
     }
-    if (Array.isArray(data.media)) {
-      serverCmsCache.media = data.media;
+    if (Array.isArray(data.media) && data.media.length > 0) {
+      const byId = new Map<string, MediaLibraryItem>();
+      for (const m of serverCmsCache.media) byId.set(m.id, m);
+      for (const m of data.media) byId.set(m.id, m);
+      serverCmsCache.media = Array.from(byId.values());
     }
     if (data.settings) {
       serverCmsCache.settings = data.settings;
@@ -275,6 +353,9 @@ async function hydrateAdminServerCms(): Promise<void> {
 
 export function mapDefaultArticleToCms(item: BlogArticleItem): CmsBlogPost {
   const catSlug = slugifyText(item.category);
+  const contentHtml = item.contentHtml?.trim()
+    ? item.contentHtml
+    : paragraphsToHtml(item.paragraphs);
   return {
     id: item.id,
     slug: item.id,
@@ -282,23 +363,30 @@ export function mapDefaultArticleToCms(item: BlogArticleItem): CmsBlogPost {
     category: item.category,
     categoryId: catSlug,
     categorySlug: catSlug,
-    tags: [item.category, item.recommendedProgram].filter(Boolean),
+    tags: item.tags?.length ? item.tags : [item.category, item.recommendedProgram].filter(Boolean),
     status: 'published',
     date: item.date,
     readTime: item.readTime,
     author: item.author,
     excerpt: item.excerpt,
-    contentHtml: paragraphsToHtml(item.paragraphs),
+    featuredImage: item.featuredImage,
+    featuredImageAlt: item.featuredImageAlt,
+    featuredImageTitle: item.featuredImageTitle,
+    contentHtml,
     paragraphs: item.paragraphs,
     keyTakeaways: item.keyTakeaways,
-    faqs: [],
+    faqs: item.faqs || [],
     recommendedProgram: item.recommendedProgram,
     courseCode: item.courseCode,
     ctaEnabled: true,
     ctaText: 'Apply Now',
     metaTitle: item.metaTitle || `${item.title} | Online Chandigarh`,
     metaDescription: item.metaDescription || item.excerpt,
+    focusKeyword: item.focusKeyword,
+    ogImage: item.featuredImage,
     robotsMeta: 'index, follow',
+    createdAt: item.createdAt,
+    updatedAt: item.updatedAt || item.createdAt,
     fromFirestore: false,
     sortTimestamp: item.createdAt ? Date.parse(item.createdAt) || 0 : 0,
   };
@@ -382,7 +470,21 @@ function mergeBlogsList(
     byId.set(fsDoc.id, fsDoc);
   }
   for (const srvDoc of serverCmsCache.blogs) {
-    byId.set(srvDoc.id, srvDoc);
+    const existing = byId.get(srvDoc.id);
+    if (!existing) {
+      byId.set(srvDoc.id, srvDoc);
+      continue;
+    }
+    // Never overwrite a newer or equal Cloud Firestore document with stale container cache
+    if (existing.fromFirestore) {
+      const srvTs = getBlogVersionTimestamp(srvDoc);
+      const fsTs = getBlogVersionTimestamp(existing);
+      if (srvTs > fsTs + 2000) {
+        byId.set(srvDoc.id, srvDoc);
+      }
+    } else {
+      byId.set(srvDoc.id, srvDoc);
+    }
   }
 
   let list = Array.from(byId.values());
@@ -497,6 +599,111 @@ export interface SaveBlogInput {
   seoScore?: number;
 }
 
+function buildFirestoreBlogPayload(blog: CmsBlogPost): Record<string, unknown> {
+  const cleanTitle = (blog.title || 'Untitled Article').trim().slice(0, 180);
+  const safeTitle = cleanTitle.length >= 5 ? cleanTitle : `${cleanTitle} Guide`.slice(0, 180);
+  const cleanExcerpt = (blog.excerpt || safeTitle).trim().slice(0, 500);
+  const safeExcerpt =
+    cleanExcerpt.length >= 10 ? cleanExcerpt : `${safeTitle} — Chandigarh University Online guide.`.slice(0, 500);
+  const cleanCategory = (blog.category || 'Career Guidance').trim().slice(0, 80);
+  const safeCategory = cleanCategory.length >= 2 ? cleanCategory : 'Career Guidance';
+  const cleanAuthor = (blog.author || 'Chandigarh University Online').trim().slice(0, 100);
+  const safeAuthor = cleanAuthor.length >= 2 ? cleanAuthor : 'Chandigarh University Online';
+  const cleanProgram = (blog.recommendedProgram || 'Online MBA').trim().slice(0, 120);
+  const safeProgram = cleanProgram.length >= 2 ? cleanProgram : 'Online MBA';
+  const cleanDate = (blog.date || new Date().toLocaleDateString('en-US', { month: 'long', day: '2-digit', year: 'numeric' }))
+    .trim()
+    .slice(0, 40);
+  const safeDate = cleanDate.length >= 3 ? cleanDate : 'December 05, 2026';
+  const cleanReadTime = (blog.readTime || '4 min read').trim().slice(0, 30);
+  const safeReadTime = cleanReadTime.length >= 3 ? cleanReadTime : '4 min read';
+
+  const cleanSlug =
+    (blog.slug || blog.id || slugifyText(safeTitle, 90)).replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 128) ||
+    `blog-${Date.now()}`;
+
+  const safeHtml = sanitizeBlogHtml(blog.contentHtml || paragraphsToHtml(blog.paragraphs || [])).slice(0, 120000);
+  const safeParagraphs = (Array.isArray(blog.paragraphs) && blog.paragraphs.length > 0
+    ? blog.paragraphs
+    : htmlToParagraphs(safeHtml)
+  )
+    .slice(0, 50)
+    .map((p) => String(p).slice(0, 7500));
+
+  const safeTakeaways = (Array.isArray(blog.keyTakeaways) ? blog.keyTakeaways : [])
+    .slice(0, 15)
+    .map((t) => String(t).trim().slice(0, 290))
+    .filter(Boolean);
+
+  const safeFaqs = (Array.isArray(blog.faqs) ? blog.faqs : [])
+    .slice(0, 20)
+    .filter((f) => f && f.question?.trim() && f.answer?.trim())
+    .map((f) => ({
+      question: String(f.question).trim().slice(0, 300),
+      answer: String(f.answer).trim().slice(0, 1500),
+    }));
+
+  const payload: Record<string, unknown> = {
+    title: safeTitle,
+    slug: cleanSlug,
+    category: safeCategory,
+    categoryId: (blog.categoryId || slugifyText(safeCategory)).slice(0, 128),
+    categorySlug: (blog.categorySlug || slugifyText(safeCategory)).slice(0, 128),
+    tags: (Array.isArray(blog.tags) ? blog.tags : []).map((t) => String(t).slice(0, 60)).slice(0, 15),
+    status: blog.status || 'published',
+    date: safeDate,
+    readTime: safeReadTime,
+    author: safeAuthor,
+    excerpt: safeExcerpt,
+    contentHtml: safeHtml,
+    paragraphs: safeParagraphs,
+    keyTakeaways: safeTakeaways,
+    faqs: safeFaqs,
+    recommendedProgram: safeProgram,
+    ctaEnabled: typeof blog.ctaEnabled === 'boolean' ? blog.ctaEnabled : true,
+    robotsMeta: blog.robotsMeta || 'index, follow',
+    updatedAt: serverTimestamp(),
+  };
+
+  if (blog.authorId) payload.authorId = String(blog.authorId).slice(0, 128);
+  if (blog.scheduledAt) payload.scheduledAt = String(blog.scheduledAt).slice(0, 60);
+  if (blog.status === 'published') {
+    payload.publishedAt = String(blog.publishedAt || new Date().toISOString()).slice(0, 60);
+  }
+  if (
+    blog.featuredImage &&
+    !blog.featuredImage.startsWith('/cms-uploads/') &&
+    blog.featuredImage.length <= 249000
+  ) {
+    payload.featuredImage = blog.featuredImage;
+  }
+  if (blog.featuredImageAlt) payload.featuredImageAlt = String(blog.featuredImageAlt).slice(0, 240);
+  if (blog.featuredImageTitle) payload.featuredImageTitle = String(blog.featuredImageTitle).slice(0, 240);
+  if (blog.courseCode && /^[a-zA-Z0-9_-]{0,80}$/.test(blog.courseCode)) {
+    payload.courseCode = blog.courseCode;
+  }
+  if (blog.ctaText) payload.ctaText = String(blog.ctaText).slice(0, 120);
+  if (blog.metaTitle) payload.metaTitle = String(blog.metaTitle).slice(0, 160);
+  if (blog.metaDescription) payload.metaDescription = String(blog.metaDescription).slice(0, 320);
+  if (blog.focusKeyword) payload.focusKeyword = String(blog.focusKeyword).slice(0, 120);
+  if (blog.primaryKeyword) payload.primaryKeyword = String(blog.primaryKeyword).slice(0, 120);
+  if (blog.canonicalUrl) payload.canonicalUrl = String(blog.canonicalUrl).slice(0, 300);
+  if (blog.ogTitle) payload.ogTitle = String(blog.ogTitle).slice(0, 160);
+  if (blog.ogDescription) payload.ogDescription = String(blog.ogDescription).slice(0, 320);
+  if (
+    blog.ogImage &&
+    !blog.ogImage.startsWith('/cms-uploads/') &&
+    blog.ogImage.length <= 249000
+  ) {
+    payload.ogImage = blog.ogImage;
+  }
+  if (typeof blog.seoScore === 'number') {
+    payload.seoScore = Math.max(0, Math.min(100, Math.round(blog.seoScore)));
+  }
+
+  return payload;
+}
+
 export async function saveBlogPostToFirestore(input: SaveBlogInput): Promise<string> {
   const session = await getCmsAdminSession(
     'You must be signed in as an admin to save blog posts.'
@@ -521,7 +728,7 @@ export async function saveBlogPostToFirestore(input: SaveBlogInput): Promise<str
       year: 'numeric',
     });
 
-  // 1. Save via authenticated Server CMS API (works for both Supabase Email/Password & Firebase Google)
+  // 1. Save via authenticated Server CMS API
   const serverRes = await fetch('/api/admin/cms/blogs', {
     method: 'POST',
     headers: {
@@ -552,52 +759,11 @@ export async function saveBlogPostToFirestore(input: SaveBlogInput): Promise<str
   ];
   emitServerCmsChange();
 
-  // 2. Mirror to Firestore when Firebase Auth session is active
+  // 2. Persist permanently to Cloud Firestore whenever owner Google session is active
   const fbUser = auth.currentUser;
   if (fbUser) {
     try {
-      const payload: Record<string, unknown> = {
-        title: serverBody.blog.title,
-        slug: cleanSlug,
-        category: serverBody.blog.category,
-        categoryId: serverBody.blog.categoryId || slugifyText(serverBody.blog.category),
-        categorySlug: serverBody.blog.categorySlug || slugifyText(serverBody.blog.category),
-        tags: serverBody.blog.tags,
-        status: serverBody.blog.status,
-        date: serverBody.blog.date,
-        readTime: serverBody.blog.readTime,
-        author: serverBody.blog.author,
-        excerpt: serverBody.blog.excerpt,
-        contentHtml: sanitizedHtml,
-        paragraphs,
-        keyTakeaways: serverBody.blog.keyTakeaways,
-        faqs: serverBody.blog.faqs,
-        recommendedProgram: serverBody.blog.recommendedProgram,
-        ctaEnabled: serverBody.blog.ctaEnabled,
-        robotsMeta: serverBody.blog.robotsMeta || 'index, follow',
-        updatedAt: serverTimestamp(),
-      };
-
-      if (serverBody.blog.authorId) payload.authorId = serverBody.blog.authorId;
-      if (serverBody.blog.scheduledAt) payload.scheduledAt = serverBody.blog.scheduledAt;
-      if (serverBody.blog.status === 'published') {
-        payload.publishedAt = serverBody.blog.publishedAt || new Date().toISOString();
-      }
-      if (serverBody.blog.featuredImage) payload.featuredImage = serverBody.blog.featuredImage.slice(0, 250000);
-      if (serverBody.blog.featuredImageAlt) payload.featuredImageAlt = serverBody.blog.featuredImageAlt;
-      if (serverBody.blog.featuredImageTitle) payload.featuredImageTitle = serverBody.blog.featuredImageTitle;
-      if (serverBody.blog.courseCode) payload.courseCode = serverBody.blog.courseCode;
-      if (serverBody.blog.ctaText) payload.ctaText = serverBody.blog.ctaText;
-      if (serverBody.blog.metaTitle) payload.metaTitle = serverBody.blog.metaTitle;
-      if (serverBody.blog.metaDescription) payload.metaDescription = serverBody.blog.metaDescription;
-      if (serverBody.blog.focusKeyword) payload.focusKeyword = serverBody.blog.focusKeyword;
-      if (serverBody.blog.primaryKeyword) payload.primaryKeyword = serverBody.blog.primaryKeyword;
-      if (serverBody.blog.canonicalUrl) payload.canonicalUrl = serverBody.blog.canonicalUrl;
-      if (serverBody.blog.ogTitle) payload.ogTitle = serverBody.blog.ogTitle;
-      if (serverBody.blog.ogDescription) payload.ogDescription = serverBody.blog.ogDescription;
-      if (serverBody.blog.ogImage) payload.ogImage = serverBody.blog.ogImage.slice(0, 250000);
-      if (typeof serverBody.blog.seoScore === 'number') payload.seoScore = serverBody.blog.seoScore;
-
+      const payload = buildFirestoreBlogPayload(serverBody.blog);
       const blogRef = doc(db, 'blogs', cleanSlug);
       const snap = await getDoc(blogRef);
       if (snap.exists()) {
@@ -609,8 +775,12 @@ export async function saveBlogPostToFirestore(input: SaveBlogInput): Promise<str
           createdAt: serverTimestamp(),
         });
       }
-    } catch {
-      // Server store already persisted cleanly
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      console.error('Cloud Firestore blog save error:', { cleanSlug, detail });
+      throw new Error(
+        `Cloud Firestore save failed: ${detail}. Check that your image size & fields are valid so this blog does not stay only on temporary session storage.`
+      );
     }
   }
 
@@ -655,9 +825,18 @@ export async function updateBlogStatus(
           ...(status === 'published' ? { publishedAt: new Date().toISOString() } : {}),
           updatedAt: serverTimestamp(),
         });
+      } else if (body.blog) {
+        const payload = buildFirestoreBlogPayload(body.blog);
+        await setDoc(blogRef, {
+          ...payload,
+          authorUid: auth.currentUser.uid,
+          createdAt: serverTimestamp(),
+        });
       }
-    } catch {
-      // Server already persisted
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      console.error('Cloud Firestore status update failed:', { id, status, detail });
+      throw new Error(`Cloud Firestore status update failed: ${detail}`);
     }
   }
 }
@@ -679,8 +858,10 @@ export async function deleteBlogPost(id: string): Promise<void> {
   if (auth.currentUser) {
     try {
       await deleteDoc(doc(db, 'blogs', id));
-    } catch {
-      // Server already deleted
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      console.error('Cloud Firestore blog delete failed:', { id, detail });
+      throw new Error(`Cloud Firestore delete failed: ${detail}`);
     }
   }
 }
@@ -781,8 +962,10 @@ export async function saveCategory(
           updatedAt: serverTimestamp(),
         });
       }
-    } catch {
-      // Server already saved
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      console.error('Cloud Firestore category save failed:', { slug, detail });
+      throw new Error(`Cloud Firestore category save failed: ${detail}`);
     }
   }
   return slug;
@@ -804,8 +987,10 @@ export async function deleteCategory(id: string): Promise<void> {
   if (auth.currentUser) {
     try {
       await deleteDoc(doc(db, 'categories', id));
-    } catch {
-      // Server already deleted
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      console.error('Cloud Firestore category delete failed:', { id, detail });
+      throw new Error(`Cloud Firestore category delete failed: ${detail}`);
     }
   }
 }
@@ -900,15 +1085,17 @@ export async function saveAuthor(input: {
         email: input.email.trim().slice(0, 160),
         updatedAt: serverTimestamp(),
       };
-      if (cleanAvatar) payload.avatarUrl = cleanAvatar.slice(0, 250000);
+      if (cleanAvatar && cleanAvatar.length <= 249000) payload.avatarUrl = cleanAvatar;
 
       if (snap.exists()) {
         await updateDoc(refDoc, payload);
       } else {
         await setDoc(refDoc, { ...payload, createdAt: serverTimestamp() });
       }
-    } catch {
-      // Server already saved
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      console.error('Cloud Firestore author save failed:', { slug, detail });
+      throw new Error(`Cloud Firestore author save failed: ${detail}`);
     }
   }
   return slug;
@@ -930,8 +1117,10 @@ export async function deleteAuthor(id: string): Promise<void> {
   if (auth.currentUser) {
     try {
       await deleteDoc(doc(db, 'authors', id));
-    } catch {
-      // Server already deleted
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      console.error('Cloud Firestore author delete failed:', { id, detail });
+      throw new Error(`Cloud Firestore author delete failed: ${detail}`);
     }
   }
 }
@@ -1005,8 +1194,8 @@ function readFileAsDataUrl(file: File): Promise<string> {
 
 async function compressImageToDataUrl(
   file: File,
-  maxWidth = 1400,
-  maxBytes = 420_000
+  maxWidth = 1280,
+  maxBytes = 210_000
 ): Promise<{ dataUrl: string; width: number; height: number; mimeType: string }> {
   const bitmapUrl = URL.createObjectURL(file);
   try {
@@ -1019,48 +1208,76 @@ async function compressImageToDataUrl(
 
     if (file.type === 'image/gif') {
       const rawUrl = await readFileAsDataUrl(file);
-      return {
-        dataUrl: rawUrl,
-        width: img.width || 0,
-        height: img.height || 0,
-        mimeType: 'image/gif',
-      };
+      if (rawUrl.length <= maxBytes) {
+        return {
+          dataUrl: rawUrl,
+          width: img.width || 0,
+          height: img.height || 0,
+          mimeType: 'image/gif',
+        };
+      }
     }
 
-    let targetWidth = img.width > maxWidth ? maxWidth : img.width;
-    let targetHeight = Math.max(1, Math.round((img.height * targetWidth) / Math.max(1, img.width)));
+    const startWidth = img.width > maxWidth ? maxWidth : Math.max(1, img.width);
+    const widthSteps = [
+      startWidth,
+      Math.round(startWidth * 0.78),
+      Math.min(820, Math.round(startWidth * 0.6)),
+      Math.min(600, Math.round(startWidth * 0.45)),
+      Math.min(420, Math.round(startWidth * 0.32)),
+    ];
 
-    for (let step = 0; step < 3; step++) {
+    let smallestCandidate: { dataUrl: string; width: number; height: number; mimeType: string } | null =
+      null;
+
+    for (const w of widthSteps) {
+      const targetWidth = Math.max(240, w);
+      const targetHeight = Math.max(
+        1,
+        Math.round((img.height * targetWidth) / Math.max(1, img.width))
+      );
       const canvas = document.createElement('canvas');
-      canvas.width = Math.max(1, Math.round(targetWidth));
-      canvas.height = Math.max(1, Math.round(targetHeight));
+      canvas.width = targetWidth;
+      canvas.height = targetHeight;
       const ctx = canvas.getContext('2d');
       if (!ctx) throw new Error('Canvas 2D context unavailable.');
       ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
 
-      for (const quality of [0.88, 0.78, 0.65, 0.5]) {
-        const candidate = canvas.toDataURL('image/webp', quality);
-        if (candidate.startsWith('data:image/webp') && candidate.length <= maxBytes) {
-          return {
-            dataUrl: candidate,
+      for (const quality of [0.85, 0.74, 0.62, 0.48, 0.36]) {
+        const webpCandidate = canvas.toDataURL('image/webp', quality);
+        if (webpCandidate.startsWith('data:image/webp')) {
+          const item = {
+            dataUrl: webpCandidate,
             width: canvas.width,
             height: canvas.height,
             mimeType: 'image/webp',
           };
+          if (!smallestCandidate || item.dataUrl.length < smallestCandidate.dataUrl.length) {
+            smallestCandidate = item;
+          }
+          if (webpCandidate.length <= maxBytes) {
+            return item;
+          }
         }
+
         const jpgCandidate = canvas.toDataURL('image/jpeg', quality);
+        const jpgItem = {
+          dataUrl: jpgCandidate,
+          width: canvas.width,
+          height: canvas.height,
+          mimeType: 'image/jpeg',
+        };
+        if (!smallestCandidate || jpgItem.dataUrl.length < smallestCandidate.dataUrl.length) {
+          smallestCandidate = jpgItem;
+        }
         if (jpgCandidate.length <= maxBytes) {
-          return {
-            dataUrl: jpgCandidate,
-            width: canvas.width,
-            height: canvas.height,
-            mimeType: 'image/jpeg',
-          };
+          return jpgItem;
         }
       }
+    }
 
-      targetWidth = Math.round(targetWidth * 0.75);
-      targetHeight = Math.round(targetHeight * 0.75);
+    if (smallestCandidate) {
+      return smallestCandidate;
     }
 
     const fallbackUrl = await readFileAsDataUrl(file);
@@ -1068,7 +1285,7 @@ async function compressImageToDataUrl(
       dataUrl: fallbackUrl,
       width: img.width || 0,
       height: img.height || 0,
-      mimeType: file.type,
+      mimeType: file.type || 'image/jpeg',
     };
   } finally {
     URL.revokeObjectURL(bitmapUrl);
@@ -1077,7 +1294,8 @@ async function compressImageToDataUrl(
 
 export async function uploadCmsMediaFile(
   file: File,
-  altText = ''
+  altText = '',
+  maxBytes = 210_000
 ): Promise<MediaLibraryItem> {
   const session = await getCmsAdminSession('Admin sign-in is required to upload media.');
 
@@ -1091,7 +1309,8 @@ export async function uploadCmsMediaFile(
     throw new Error('Image size must be 5 MB or less.');
   }
 
-  const prepared = await compressImageToDataUrl(file);
+  const maxWidth = maxBytes <= 90_000 ? 960 : 1280;
+  const prepared = await compressImageToDataUrl(file, maxWidth, maxBytes);
   const title = file.name.replace(/\.[^.]+$/, '').slice(0, 120) || 'Uploaded Image';
 
   const uploadRes = await fetch('/api/admin/cms/media/upload', {
@@ -1119,12 +1338,11 @@ export async function uploadCmsMediaFile(
     throw new Error(uploadBody.error || 'Image upload failed.');
   }
 
-  let savedItem = uploadBody.item;
+  // Prefer permanent durable URL (Firebase Storage download URL, or inline compressed Data URL under Firestore limits)
+  let durableUrl = prepared.dataUrl.length <= 225_000 ? prepared.dataUrl : uploadBody.item.url;
 
-  // If Firebase Auth session is also active, optionally persist to Firebase Storage/Firestore too
   const fbUser = auth.currentUser;
   if (fbUser) {
-    let firestoreUrl = savedItem.url;
     try {
       const safeName = slugifyText(file.name.replace(/\.[^.]+$/, ''), 48) || 'media';
       const storageRef = ref(storage, `blog-media/${Date.now()}-${safeName}`);
@@ -1132,29 +1350,42 @@ export async function uploadCmsMediaFile(
         getDownloadURL(storageRef)
       );
       const timeoutPromise = new Promise<string>((_, reject) =>
-        setTimeout(() => reject(new Error('storage-timeout')), 2500)
+        setTimeout(() => reject(new Error('storage-timeout')), 4500)
       );
-      firestoreUrl = await Promise.race([uploadPromise, timeoutPromise]);
+      durableUrl = await Promise.race([uploadPromise, timeoutPromise]);
     } catch {
-      // Keep fast local server URL (/cms-uploads/...) when Firebase Storage is unconfigured
+      // Keep compressed durable Data URL when Storage bucket is unavailable
+    }
+
+    if (!durableUrl || durableUrl.startsWith('/cms-uploads/') || durableUrl.length > 249_000) {
+      throw new Error(
+        'Compressed image still exceeded cloud document size limits. Please try a smaller image or an external HTTPS image URL.'
+      );
     }
 
     try {
-      await setDoc(doc(db, 'media', savedItem.id), {
-        title: savedItem.title,
-        altText: savedItem.altText || savedItem.title,
-        url: firestoreUrl.slice(0, 250000),
-        mimeType: (savedItem.mimeType || 'image/webp').slice(0, 80),
-        sizeBytes: savedItem.sizeBytes || file.size,
-        width: savedItem.width || 0,
-        height: savedItem.height || 0,
+      await setDoc(doc(db, 'media', uploadBody.item.id), {
+        title: uploadBody.item.title.slice(0, 160),
+        altText: (uploadBody.item.altText || uploadBody.item.title).slice(0, 240),
+        url: durableUrl,
+        mimeType: (prepared.mimeType || uploadBody.item.mimeType || 'image/webp').slice(0, 80),
+        sizeBytes: uploadBody.item.sizeBytes || file.size,
+        width: uploadBody.item.width || 0,
+        height: uploadBody.item.height || 0,
         uploadedByUid: fbUser.uid,
         createdAt: serverTimestamp(),
       });
-    } catch {
-      // Server upload already succeeded cleanly
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      console.error('Cloud Firestore media save failed:', { id: uploadBody.item.id, detail });
+      throw new Error(`Cloud Firestore media save failed: ${detail}`);
     }
   }
+
+  const savedItem: MediaLibraryItem = {
+    ...uploadBody.item,
+    url: durableUrl,
+  };
 
   serverCmsCache.media = [
     savedItem,
@@ -1173,6 +1404,9 @@ export async function addMediaUrlEntry(
   const cleanUrl = url.trim();
   if (!/^https?:\/\/|^\/(?!\/)|^data:image\//i.test(cleanUrl)) {
     throw new Error('Please enter a valid image URL (https://... or /assets/...).');
+  }
+  if (cleanUrl.length > 249_000) {
+    throw new Error('Image URL / data URI exceeds maximum cloud length. Use file upload or a hosted HTTPS URL.');
   }
 
   const res = await fetch('/api/admin/cms/media/url', {
@@ -1202,12 +1436,14 @@ export async function addMediaUrlEntry(
       await setDoc(doc(db, 'media', body.item.id), {
         title: body.item.title.slice(0, 160),
         altText: (body.item.altText || '').slice(0, 240),
-        url: body.item.url.slice(0, 250000),
+        url: body.item.url,
         uploadedByUid: auth.currentUser.uid,
         createdAt: serverTimestamp(),
       });
-    } catch {
-      // Server already stored
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      console.error('Cloud Firestore media URL save failed:', { id: body.item.id, detail });
+      throw new Error(`Cloud Firestore media URL save failed: ${detail}`);
     }
   }
 
@@ -1231,8 +1467,10 @@ export async function deleteMediaItem(id: string): Promise<void> {
   if (auth.currentUser) {
     try {
       await deleteDoc(doc(db, 'media', id));
-    } catch {
-      // Server already deleted
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      console.error('Cloud Firestore media delete failed:', { id, detail });
+      throw new Error(`Cloud Firestore media delete failed: ${detail}`);
     }
   }
 }
@@ -1335,7 +1573,8 @@ export async function saveCmsSettings(settings: CmsSettingsDoc): Promise<void> {
         siteUrl: cleanSiteUrl.slice(0, 240),
         defaultMetaTitle: settings.defaultMetaTitle.trim().slice(0, 160),
         defaultMetaDescription: settings.defaultMetaDescription.trim().slice(0, 320),
-        defaultOgImage: cleanDefaultOgImage.slice(0, 250000),
+        defaultOgImage:
+          cleanDefaultOgImage.length <= 249000 ? cleanDefaultOgImage : '',
         globalCtaEnabled: settings.globalCtaEnabled,
         globalCtaHeading: settings.globalCtaHeading.trim().slice(0, 160),
         globalCtaSubheading: settings.globalCtaSubheading.trim().slice(0, 320),
@@ -1343,10 +1582,99 @@ export async function saveCmsSettings(settings: CmsSettingsDoc): Promise<void> {
         globalLeadFormHeading: settings.globalLeadFormHeading.trim().slice(0, 160),
         updatedAt: serverTimestamp(),
       });
-    } catch {
-      // Server already saved
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      console.error('Cloud Firestore settings save failed:', { detail });
+      throw new Error(`Cloud Firestore settings save failed: ${detail}`);
     }
   }
+}
+
+export async function syncLocalCmsToFirestore(): Promise<{ syncedBlogs: number }> {
+  const user = auth.currentUser;
+  if (!user || !isPrimaryAdminEmail(user.email)) {
+    return { syncedBlogs: 0 };
+  }
+
+  await hydrateAdminServerCms();
+
+  const localBackup = readLocalCmsBackup();
+  const blogCandidates = new Map<string, CmsBlogPost>();
+  for (const b of localBackup.blogs || []) {
+    if (b?.id) blogCandidates.set(b.id, b);
+  }
+  for (const b of serverCmsCache.blogs) {
+    if (b?.id) blogCandidates.set(b.id, b);
+  }
+
+  let existingSnapMap = new Map<string, number>();
+  try {
+    const fsSnap = await getDocs(collection(db, 'blogs'));
+    existingSnapMap = new Map(
+      fsSnap.docs.map((d) => {
+        const u = d.data().updatedAt;
+        const ms = u instanceof Timestamp ? u.toMillis() : 0;
+        return [d.id, ms];
+      })
+    );
+  } catch {
+    return { syncedBlogs: 0 };
+  }
+
+  let syncedBlogs = 0;
+  for (const candidate of blogCandidates.values()) {
+    const id = (candidate.slug || candidate.id || '').replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 128);
+    if (!id) continue;
+    const localTs = getBlogVersionTimestamp(candidate);
+    const fsTs = existingSnapMap.get(id);
+    if (fsTs !== undefined && fsTs >= localTs) {
+      continue;
+    }
+
+    try {
+      const payload = buildFirestoreBlogPayload(candidate);
+      const refDoc = doc(db, 'blogs', id);
+      const snap = await getDoc(refDoc);
+      if (snap.exists()) {
+        await updateDoc(refDoc, payload);
+      } else {
+        await setDoc(refDoc, {
+          ...payload,
+          authorUid: user.uid,
+          createdAt: serverTimestamp(),
+        });
+      }
+      syncedBlogs += 1;
+    } catch (err) {
+      console.error('Auto-sync blog to Firestore failed:', { id, err });
+    }
+  }
+
+  // Sync any pending custom categories & authors too
+  const catList = [
+    ...(localBackup.categories || []),
+    ...serverCmsCache.categories,
+  ];
+  for (const cat of catList) {
+    if (!cat?.slug || DEFAULT_CMS_CATEGORIES.some((d) => d.slug === cat.slug)) continue;
+    try {
+      const refDoc = doc(db, 'categories', cat.slug);
+      const snap = await getDoc(refDoc);
+      if (!snap.exists()) {
+        await setDoc(refDoc, {
+          name: cat.name.trim().slice(0, 80),
+          slug: cat.slug.slice(0, 100),
+          description: (cat.description || '').trim().slice(0, 400),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  return { syncedBlogs };
 }
 
 export async function checkSlugExistsInFirestore(slug: string): Promise<boolean> {

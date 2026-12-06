@@ -1,7 +1,9 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowLeft,
   BookOpen,
+  Cloud,
   ExternalLink,
   Eye,
   EyeOff,
@@ -21,13 +23,14 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { signInWithPopup, signOut } from 'firebase/auth';
+import { getRedirectResult, signInWithPopup, signInWithRedirect, signOut } from 'firebase/auth';
 import {
   auth,
   googleProvider,
   isApprovedSupabaseAdmin,
   isPrimaryAdminEmail,
 } from '../../firebase';
+import { syncLocalCmsToFirestore } from '../../services/cmsService';
 import { supabase } from '../../lib/supabase';
 import { UNIVERSITY_INFO } from '../../data/cuolData';
 import type { AdminRouteSection } from '../../types/cms';
@@ -108,6 +111,25 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
   const [googlePopupBlocked, setGooglePopupBlocked] = useState(false);
   const [authInfo, setAuthInfo] = useState('');
   const [submittingAuth, setSubmittingAuth] = useState(false);
+  const [cloudSyncNotice, setCloudSyncNotice] = useState('');
+  const [cloudSyncError, setCloudSyncError] = useState('');
+
+  useEffect(() => {
+    void getRedirectResult(auth)
+      .then(async (result) => {
+        if (result?.user) {
+          const synced = await syncLocalCmsToFirestore();
+          if (synced.syncedBlogs > 0) {
+            setCloudSyncNotice(
+              `Connected to Cloud Firestore & synced ${synced.syncedBlogs} saved blog post(s) permanently.`
+            );
+          }
+        }
+      })
+      .catch(() => {
+        // Ignore redirect result cancellation/no-op
+      });
+  }, []);
 
   const switchMode = (nextMode: AuthPanelMode) => {
     setMode(nextMode);
@@ -172,29 +194,49 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
 
   const handleGoogleSignIn = async () => {
     setAuthError('');
+    setCloudSyncError('');
+    setCloudSyncNotice('');
     setGooglePopupBlocked(false);
     setAuthInfo('');
     setSubmittingAuth(true);
     try {
       await signInWithPopup(auth, googleProvider);
+      const synced = await syncLocalCmsToFirestore();
+      if (synced.syncedBlogs > 0) {
+        setCloudSyncNotice(
+          `Connected to Cloud Firestore & synced ${synced.syncedBlogs} saved blog post(s) permanently.`
+        );
+      }
     } catch (err) {
       const code = (err as { code?: string })?.code || '';
       const msg = err instanceof Error ? err.message : 'Google sign-in failed.';
       if (code === 'auth/unauthorized-domain' || msg.includes('auth/unauthorized-domain')) {
         const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
-        setAuthError(
-          `Domain "${host}" is not authorized in Firebase Authentication. Add "${host}" under Authorized domains.`
-        );
+        const domainErr = `Domain "${host}" is not authorized in Firebase Authentication. Add "${host}" under Authorized domains.`;
+        setAuthError(domainErr);
+        setCloudSyncError(domainErr);
       } else if (code === 'auth/popup-closed-by-user' || msg.includes('popup-closed-by-user')) {
         setAuthError('Google Sign-In popup was closed before completing sign-in.');
+        setCloudSyncError('Google Sign-In popup was closed before completing.');
       } else {
         setGooglePopupBlocked(true);
-        setAuthError(
-          'Browser or preview frame blocked the Google popup. Open Admin Login in a new tab or use Email Login below.'
-        );
+        const blockedMsg =
+          'Browser or preview frame blocked the Google popup. Try Redirect / Open Admin Login in a New Tab.';
+        setAuthError(blockedMsg);
+        setCloudSyncError(blockedMsg);
       }
     } finally {
       setSubmittingAuth(false);
+    }
+  };
+
+  const handleGoogleRedirectSignIn = async () => {
+    setAuthError('');
+    setCloudSyncError('');
+    try {
+      await signInWithRedirect(auth, googleProvider);
+    } catch (err) {
+      setCloudSyncError(err instanceof Error ? err.message : 'Unable to start Google redirect sign-in.');
     }
   };
 
@@ -986,6 +1028,72 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
         </header>
 
         <main className="flex-1 p-4 sm:p-6 lg:px-7 lg:py-6 max-w-[1440px] w-full mx-auto space-y-5">
+          {!hasFirebaseAuth && hasSupabaseAuth && (
+            <div className="rounded-xl border border-amber-300 bg-amber-50 p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+              <div className="flex items-start gap-3">
+                <AlertTriangle className="w-5 h-5 text-amber-700 shrink-0 mt-0.5" />
+                <div className="space-y-1 text-xs sm:text-sm text-amber-950">
+                  <p className="font-bold">
+                    Temporary Session Storage Active — Connect Google Cloud Sync to Save Blogs Permanently
+                  </p>
+                  <p className="text-amber-900">
+                    You signed in via Email &amp; Password only. New blog posts saved right now are
+                    stored in temporary server memory &amp; browser backup, which can clear after
+                    container restarts. Connect your owner Google session once to persist all blogs
+                    &amp; images permanently in Cloud Firestore.
+                  </p>
+                  {cloudSyncError && (
+                    <p className="text-xs font-semibold text-[#b91c1c] pt-1">{cloudSyncError}</p>
+                  )}
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  disabled={submittingAuth}
+                  onClick={handleGoogleSignIn}
+                  className="px-4 py-2 rounded-lg bg-[#d01d21] hover:bg-[#b2171b] text-white text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                >
+                  <Cloud className="w-4 h-4" />
+                  <span>{submittingAuth ? 'Connecting...' : 'Connect Google Cloud Sync'}</span>
+                </button>
+                {googlePopupBlocked && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={handleGoogleRedirectSignIn}
+                      className="px-3 py-2 rounded-lg border border-amber-400 bg-white text-amber-900 text-xs font-semibold hover:bg-amber-100 cursor-pointer"
+                    >
+                      Try Redirect Sign-In
+                    </button>
+                    <a
+                      href="/admin/"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="px-3 py-2 rounded-lg border border-amber-400 bg-white text-amber-900 text-xs font-semibold hover:bg-amber-100 inline-flex items-center gap-1"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      <span>New Tab</span>
+                    </a>
+                  </>
+                )}
+              </div>
+            </div>
+          )}
+
+          {cloudSyncNotice && (
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs sm:text-sm text-emerald-900 font-medium flex items-center justify-between gap-3">
+              <span>{cloudSyncNotice}</span>
+              <button
+                type="button"
+                onClick={() => setCloudSyncNotice('')}
+                className="text-emerald-700 hover:text-emerald-950 font-bold cursor-pointer"
+              >
+                ×
+              </button>
+            </div>
+          )}
+
           {children}
         </main>
       </div>
