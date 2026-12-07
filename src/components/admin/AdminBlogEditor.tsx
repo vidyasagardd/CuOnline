@@ -757,7 +757,7 @@ export const AdminBlogEditor: React.FC<AdminBlogEditorProps> = ({
         robotsMeta,
         ogTitle: ogTitle.trim() || undefined,
         ogDescription: ogDescription.trim() || undefined,
-        ogImage: (ogImage || featuredImage).trim() || undefined,
+        ogImage: ogImage.trim() || undefined,
         seoScore: seoAudit.score,
       });
 

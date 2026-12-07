@@ -19,6 +19,7 @@ import {
   deleteServerBlog,
   deleteServerCategory,
   deleteServerMediaItem,
+  getHiddenBlogIds,
   readCmsStore,
   resolveUploadedFilePath,
   saveServerCmsSettings,
@@ -140,8 +141,13 @@ function isAllowedAdminOrigin(req: Request): boolean {
   try {
     const parsed = new URL(origin);
     const hostHeader = (req.get('host') || '').split(':')[0].toLowerCase();
+    const forwardedHost = String(req.headers['x-forwarded-host'] || '')
+      .split(',')[0]
+      .split(':')[0]
+      .trim()
+      .toLowerCase();
     const originHost = parsed.hostname.toLowerCase();
-    if (originHost === hostHeader) return true;
+    if (originHost === hostHeader || (forwardedHost && originHost === forwardedHost)) return true;
     if (originHost === 'localhost' || originHost === '127.0.0.1') return true;
     if (originHost.endsWith('.onrender.com') || originHost === 'chandigarhadmission.online' || originHost === 'www.chandigarhadmission.online') {
       return parsed.protocol === 'https:';
@@ -261,8 +267,12 @@ async function fetchPublicBlogsForSeo(): Promise<SeoBlogDoc[]> {
     faqs: b.faqs,
   }));
 
-  const serverPublished: SeoBlogDoc[] = readCmsStore()
-    .blogs.filter((b) => b.status === 'published')
+  const currentStore = readCmsStore();
+  const supaPublic = await readSupabasePublicCms();
+  const hiddenSet = new Set(getHiddenBlogIds(currentStore, supaPublic.nonPublishedIds));
+
+  const serverPublished: SeoBlogDoc[] = currentStore.blogs
+    .filter((b) => b.status === 'published' && !hiddenSet.has(b.id))
     .map((b) => ({
       id: b.id,
       slug: b.slug || b.id,
@@ -285,33 +295,35 @@ async function fetchPublicBlogsForSeo(): Promise<SeoBlogDoc[]> {
       faqs: b.faqs,
     }));
 
-  const supaPublic = await readSupabasePublicCms();
-  const supaPublished: SeoBlogDoc[] = supaPublic.blogs.map((b) => ({
-    id: b.id,
-    slug: b.slug || b.id,
-    title: b.title,
-    category: b.category,
-    categorySlug: b.categorySlug || slugifyServer(b.category),
-    date: b.date,
-    author: b.author,
-    excerpt: b.excerpt,
-    featuredImage: b.featuredImage,
-    metaTitle: b.metaTitle,
-    metaDescription: b.metaDescription,
-    canonicalUrl: b.canonicalUrl,
-    robotsMeta: b.robotsMeta,
-    ogTitle: b.ogTitle,
-    ogDescription: b.ogDescription,
-    ogImage: b.ogImage,
-    publishedAt: b.publishedAt,
-    updatedAt: b.updatedAt,
-    faqs: b.faqs,
-  }));
+  const supaPublished: SeoBlogDoc[] = supaPublic.blogs
+    .filter((b) => !hiddenSet.has(b.id))
+    .map((b) => ({
+      id: b.id,
+      slug: b.slug || b.id,
+      title: b.title,
+      category: b.category,
+      categorySlug: b.categorySlug || slugifyServer(b.category),
+      date: b.date,
+      author: b.author,
+      excerpt: b.excerpt,
+      featuredImage: b.featuredImage,
+      metaTitle: b.metaTitle,
+      metaDescription: b.metaDescription,
+      canonicalUrl: b.canonicalUrl,
+      robotsMeta: b.robotsMeta,
+      ogTitle: b.ogTitle,
+      ogDescription: b.ogDescription,
+      ogImage: b.ogImage,
+      publishedAt: b.publishedAt,
+      updatedAt: b.updatedAt,
+      faqs: b.faqs,
+    }));
 
   const mergeWithServerAndDefaults = (firestoreBlogs: SeoBlogDoc[]): SeoBlogDoc[] => {
     const mergedMap = new Map<string, SeoBlogDoc>();
     const sourceTag = new Map<string, 'default' | 'cloud'>();
     for (const d of defaults) {
+      if (hiddenSet.has(d.id)) continue;
       mergedMap.set(d.id, d);
       sourceTag.set(d.id, 'default');
     }
@@ -340,6 +352,11 @@ async function fetchPublicBlogsForSeo(): Promise<SeoBlogDoc[]> {
         if (srvTs > cloudTs + 2000) {
           mergedMap.set(srvBlog.id, srvBlog);
         }
+      }
+    }
+    for (const hiddenId of hiddenSet) {
+      if (!serverPublished.some((b) => b.id === hiddenId) && !supaPublished.some((b) => b.id === hiddenId)) {
+        mergedMap.delete(hiddenId);
       }
     }
     return Array.from(mergedMap.values());
@@ -535,23 +552,46 @@ function getSupabaseCmsWriterClient(adminUser: VerifiedAdminSession) {
 
 async function readSupabasePublicCms(): Promise<{
   blogs: CmsBlogPost[];
+  nonPublishedIds: string[];
   categories: BlogCategoryItem[];
   authors: BlogAuthorItem[];
   settings: CmsSettingsDoc | null;
   tableReady: boolean;
 }> {
-  const client = getServerSupabaseClient() || getPublicSupabaseClient();
+  const serviceClient = getServerSupabaseClient();
+  const client = serviceClient || getPublicSupabaseClient();
   try {
+    const postsQuery = serviceClient
+      ? client.from('cms_posts').select('id, status, data')
+      : client.from('cms_posts').select('id, status, data').eq('status', 'published');
     const [postsRes, metaRes] = await Promise.all([
-      client.from('cms_posts').select('data').eq('status', 'published'),
+      postsQuery,
       client.from('cms_meta').select('key, data').in('key', ['categories', 'authors', 'settings']),
     ]);
     if (postsRes.error) {
-      return { blogs: [], categories: [], authors: [], settings: null, tableReady: false };
+      return {
+        blogs: [],
+        nonPublishedIds: [],
+        categories: [],
+        authors: [],
+        settings: null,
+        tableReady: false,
+      };
     }
-    const blogs = (postsRes.data || [])
-      .map((r: { data?: unknown }) => r.data as CmsBlogPost | undefined)
-      .filter((b): b is CmsBlogPost => Boolean(b && b.id && b.title));
+    const blogs: CmsBlogPost[] = [];
+    const nonPublishedIds: string[] = [];
+    for (const r of (postsRes.data || []) as Array<{ id?: string; status?: string; data?: unknown }>) {
+      const b = r.data as CmsBlogPost | undefined;
+      const effectiveStatus = r.status || b?.status;
+      if (effectiveStatus && effectiveStatus !== 'published') {
+        if (r.id) nonPublishedIds.push(String(r.id));
+        if (b?.id && b.id !== r.id) nonPublishedIds.push(b.id);
+        continue;
+      }
+      if (b && b.id && b.title) {
+        blogs.push(b);
+      }
+    }
     let categories: BlogCategoryItem[] = [];
     let authors: BlogAuthorItem[] = [];
     let settings: CmsSettingsDoc | null = null;
@@ -566,9 +606,16 @@ async function readSupabasePublicCms(): Promise<{
         }
       }
     }
-    return { blogs, categories, authors, settings, tableReady: true };
+    return { blogs, nonPublishedIds, categories, authors, settings, tableReady: true };
   } catch {
-    return { blogs: [], categories: [], authors: [], settings: null, tableReady: false };
+    return {
+      blogs: [],
+      nonPublishedIds: [],
+      categories: [],
+      authors: [],
+      settings: null,
+      tableReady: false,
+    };
   }
 }
 
@@ -588,11 +635,14 @@ async function loadAdminCmsWithSupabase(
     if (postsRes.error) {
       return { store: localStore, supabaseCmsReady: false };
     }
+    const deletedSet = new Set(localStore.deletedBlogIds);
     const mergedBlogs = new Map<string, CmsBlogPost>();
-    for (const b of localStore.blogs) mergedBlogs.set(b.id, b);
+    for (const b of localStore.blogs) {
+      if (!deletedSet.has(b.id)) mergedBlogs.set(b.id, b);
+    }
     for (const row of (postsRes.data || []) as Array<{ data?: CmsBlogPost }>) {
       const sbBlog = row.data;
-      if (!sbBlog || !sbBlog.id) continue;
+      if (!sbBlog || !sbBlog.id || deletedSet.has(sbBlog.id)) continue;
       const prev = mergedBlogs.get(sbBlog.id);
       const sbTs = Date.parse(sbBlog.updatedAt || sbBlog.publishedAt || sbBlog.createdAt || '') || 0;
       const prevTs = prev ? Date.parse(prev.updatedAt || prev.publishedAt || prev.createdAt || '') || 0 : -1;
@@ -631,6 +681,7 @@ async function loadAdminCmsWithSupabase(
 
     const combined: ServerCmsStoreData = {
       blogs: Array.from(mergedBlogs.values()),
+      deletedBlogIds: localStore.deletedBlogIds,
       categories,
       authors,
       media,
@@ -1122,6 +1173,8 @@ async function startServer(): Promise<void> {
     }
   );
 
+  // Higher body limit for authenticated Admin CMS article saves (inline images + rich HTML), strict 512kb default for public routes
+  app.use('/api/admin/cms', express.json({ limit: '4mb' }));
   app.use(express.json({ limit: '512kb' }));
 
   // Lightweight health check for Render startup & uptime monitors
@@ -1208,14 +1261,28 @@ async function startServer(): Promise<void> {
     }
     const store = readCmsStore();
     const supa = await readSupabasePublicCms();
+    const hiddenBlogIds = getHiddenBlogIds(store, supa.nonPublishedIds);
+    const hiddenSet = new Set(hiddenBlogIds);
+    const localNonPublished = new Map<string, number>();
+    for (const b of store.blogs) {
+      if (b.status !== 'published') {
+        localNonPublished.set(
+          b.id,
+          Date.parse(b.updatedAt || b.publishedAt || b.createdAt || '') || 0
+        );
+      }
+    }
 
     const blogMap = new Map<string, CmsBlogPost>();
-    for (const b of store.blogs.filter((p) => p.status === 'published')) {
+    for (const b of store.blogs.filter((p) => p.status === 'published' && !hiddenSet.has(p.id))) {
       blogMap.set(b.id, b);
     }
     for (const b of supa.blogs) {
-      const prev = blogMap.get(b.id);
+      if (hiddenSet.has(b.id)) continue;
+      const draftTs = localNonPublished.get(b.id);
       const bTs = Date.parse(b.updatedAt || b.publishedAt || b.createdAt || '') || 0;
+      if (draftTs !== undefined && draftTs > bTs) continue;
+      const prev = blogMap.get(b.id);
       const pTs = prev ? Date.parse(prev.updatedAt || prev.publishedAt || prev.createdAt || '') || 0 : -1;
       if (!prev || bTs >= pTs) {
         blogMap.set(b.id, b);
@@ -1232,6 +1299,7 @@ async function startServer(): Promise<void> {
 
     const payload = {
       blogs: Array.from(blogMap.values()),
+      hiddenBlogIds,
       categories: Array.from(catMap.values()),
       authors: Array.from(authMap.values()),
       settings: supa.settings || store.settings,
@@ -1265,8 +1333,9 @@ async function startServer(): Promise<void> {
       return;
     }
     const store = readCmsStore();
+    const deletedSet = new Set(store.deletedBlogIds);
     let exists =
-      BLOG_ARTICLES_LIST.some((b) => b.id === clean) ||
+      (!deletedSet.has(clean) && BLOG_ARTICLES_LIST.some((b) => b.id === clean)) ||
       store.blogs.some((b) => b.id === clean || b.slug === clean);
     if (!exists) {
       const writer = getSupabaseCmsWriterClient(adminUser);

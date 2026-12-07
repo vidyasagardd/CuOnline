@@ -284,18 +284,51 @@ export async function submitStudentLead(input: SubmitLeadInput): Promise<SubmitL
   }
 }
 
-async function getAdminAuthHeader(): Promise<string> {
+async function getAdminAuthHeader(forceRefresh = false): Promise<string> {
   const user = auth.currentUser;
   if (user) {
-    const token = await user.getIdToken();
+    const token = await user.getIdToken(forceRefresh);
     return `Bearer ${token}`;
   }
   const { data } = await supabase.auth.getSession();
-  const supaToken = data.session?.access_token;
+  let session = data.session;
+  const expiresAtMs = session?.expires_at ? session.expires_at * 1000 : 0;
+  if (session && (forceRefresh || (expiresAtMs > 0 && expiresAtMs - Date.now() < 60_000))) {
+    const { data: refreshed } = await supabase.auth.refreshSession();
+    if (refreshed.session) {
+      session = refreshed.session;
+    }
+  }
+  const supaToken = session?.access_token;
   if (supaToken) {
     return `Bearer ${supaToken}`;
   }
   throw new Error('Admin sign-in is required to view or manage student leads.');
+}
+
+async function fetchLeadsWithAuthRetry(
+  url: string,
+  init: RequestInit = {}
+): Promise<Response> {
+  const authHeader = await getAdminAuthHeader(false);
+  const res = await fetch(url, {
+    ...init,
+    headers: {
+      ...(init.headers || {}),
+      Authorization: authHeader,
+    },
+  });
+  if (res.status === 401) {
+    const freshHeader = await getAdminAuthHeader(true);
+    return fetch(url, {
+      ...init,
+      headers: {
+        ...(init.headers || {}),
+        Authorization: freshHeader,
+      },
+    });
+  }
+  return res;
 }
 
 export interface FetchAdminLeadsParams {
@@ -311,7 +344,6 @@ export interface FetchAdminLeadsParams {
 export async function fetchAdminLeads(
   params: FetchAdminLeadsParams = {}
 ): Promise<{ leads: LeadRecord[]; total: number }> {
-  const authHeader = await getAdminAuthHeader();
   const qs = new URLSearchParams();
   if (params.university) qs.set('university', params.university);
   if (params.sourceType) qs.set('sourceType', params.sourceType);
@@ -321,11 +353,7 @@ export async function fetchAdminLeads(
   if (params.dateFrom) qs.set('dateFrom', params.dateFrom);
   if (params.dateTo) qs.set('dateTo', params.dateTo);
 
-  const res = await fetch(`/api/admin/leads?${qs.toString()}`, {
-    headers: {
-      Authorization: authHeader,
-    },
-  });
+  const res = await fetchLeadsWithAuthRetry(`/api/admin/leads?${qs.toString()}`);
 
   const payload = (await res.json().catch(() => ({}))) as {
     leads?: LeadRecord[];
@@ -351,12 +379,10 @@ export async function updateAdminLeadStatus(
   status: LeadStatusValue,
   notes?: string
 ): Promise<LeadRecord> {
-  const authHeader = await getAdminAuthHeader();
-  const res = await fetch(`/api/admin/leads/${encodeURIComponent(String(id))}`, {
+  const res = await fetchLeadsWithAuthRetry(`/api/admin/leads/${encodeURIComponent(String(id))}`, {
     method: 'PATCH',
     headers: {
       'Content-Type': 'application/json',
-      Authorization: authHeader,
     },
     body: JSON.stringify({ status, notes }),
   });
@@ -372,7 +398,6 @@ export async function updateAdminLeadStatus(
 }
 
 export async function exportAdminLeadsCsv(params: FetchAdminLeadsParams = {}): Promise<void> {
-  const authHeader = await getAdminAuthHeader();
   const qs = new URLSearchParams();
   if (params.university) qs.set('university', params.university);
   if (params.sourceType) qs.set('sourceType', params.sourceType);
@@ -383,11 +408,7 @@ export async function exportAdminLeadsCsv(params: FetchAdminLeadsParams = {}): P
   if (params.dateTo) qs.set('dateTo', params.dateTo);
   qs.set('format', 'csv');
 
-  const res = await fetch(`/api/admin/leads?${qs.toString()}`, {
-    headers: {
-      Authorization: authHeader,
-    },
-  });
+  const res = await fetchLeadsWithAuthRetry(`/api/admin/leads?${qs.toString()}`);
 
   if (!res.ok) {
     const errBody = (await res.json().catch(() => ({}))) as { error?: string };

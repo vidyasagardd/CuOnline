@@ -229,146 +229,155 @@ export const AdminBlogsList: React.FC<AdminBlogsListProps> = ({
         </div>
       </div>
 
-      {/* Table */}
-      <div className="bg-white rounded-xl border border-gray-200 shadow-sm overflow-x-auto">
-        <table className="w-full text-left border-collapse min-w-[820px]">
-          <thead>
-            <tr className="border-b border-gray-200 bg-gray-50 text-[11px] font-bold uppercase tracking-wider text-gray-600">
-              <th className="py-3 px-4">Article</th>
-              <th className="py-3 px-4">Category</th>
-              <th className="py-3 px-4">Status</th>
-              <th className="py-3 px-4">SEO</th>
-              <th className="py-3 px-4">Date</th>
-              <th className="py-3 px-4 text-right">Actions</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-gray-100 text-sm">
-            {pageItems.length === 0 ? (
-              <tr>
-                <td colSpan={6} className="py-10 text-center text-gray-500 text-sm">
-                  No blog posts match your filters.
-                </td>
+      {/* Table (Desktop/Tablet) & Compact Cards (Mobile) */}
+      <div className="bg-white rounded-xl border border-gray-200 shadow-sm overflow-hidden">
+        <div className="overflow-x-auto">
+          <table className="w-full text-left border-collapse">
+            <thead>
+              <tr className="border-b border-gray-200 bg-gray-50 text-[11px] font-bold uppercase tracking-wider text-gray-600">
+                <th className="py-3 px-4">Article</th>
+                <th className="py-3 px-3 hidden xl:table-cell">Category</th>
+                <th className="py-3 px-3 whitespace-nowrap">Status</th>
+                <th className="py-3 px-3 whitespace-nowrap hidden sm:table-cell">SEO</th>
+                <th className="py-3 px-3 whitespace-nowrap hidden md:table-cell">Date</th>
+                <th className="py-3 px-4 text-right whitespace-nowrap">Actions</th>
               </tr>
-            ) : (
-              pageItems.map((post) => (
-                <tr key={post.id} className="hover:bg-gray-50/70">
-                  <td className="py-3.5 px-4 max-w-sm">
-                    <p className="font-semibold text-gray-900 line-clamp-1">{post.title}</p>
-                    <p className="text-xs text-gray-500 truncate mt-0.5">
-                      /blogs/{post.slug} · {post.author}
-                    </p>
+            </thead>
+            <tbody className="divide-y divide-gray-100 text-sm">
+              {pageItems.length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="py-10 text-center text-gray-500 text-sm">
+                    No blog posts match your filters.
                   </td>
-                  <td className="py-3.5 px-4 text-xs font-medium text-gray-700">
-                    {post.category}
-                  </td>
-                  <td className="py-3.5 px-4">
-                    <span
-                      className={`inline-flex px-2.5 py-0.5 rounded-full text-[11px] font-semibold capitalize ${
-                        post.status === 'published'
-                          ? 'bg-emerald-100 text-emerald-800'
-                          : post.status === 'pending_review'
-                            ? 'bg-blue-100 text-blue-800'
-                            : post.status === 'scheduled'
-                              ? 'bg-purple-100 text-purple-800'
-                              : 'bg-amber-100 text-amber-800'
-                      }`}
-                    >
-                      {post.status.replace('_', ' ')}
-                    </span>
-                  </td>
-                  <td className="py-3.5 px-4 text-xs font-semibold tabular-nums">
-                    {typeof post.seoScore === 'number' ? (
+                </tr>
+              ) : (
+                pageItems.map((post) => (
+                  <tr key={post.id} className="hover:bg-gray-50/70">
+                    <td className="py-3 px-4 min-w-[180px] max-w-[280px]">
+                      <p className="font-semibold text-gray-900 truncate" title={post.title}>
+                        {post.title}
+                      </p>
+                      <p className="text-xs text-gray-500 truncate mt-0.5">
+                        /blogs/{post.slug} · <span className="xl:hidden font-medium text-gray-600">{post.category} · </span>{post.author}
+                      </p>
+                    </td>
+                    <td className="py-3 px-3 text-xs font-medium text-gray-700 hidden xl:table-cell whitespace-nowrap">
+                      {post.category}
+                    </td>
+                    <td className="py-3 px-3 whitespace-nowrap">
                       <span
-                        className={
-                          post.seoScore >= 80
-                            ? 'text-emerald-700'
-                            : post.seoScore >= 55
-                              ? 'text-amber-700'
-                              : 'text-red-700'
-                        }
+                        className={`inline-flex px-2.5 py-0.5 rounded-full text-[11px] font-semibold capitalize whitespace-nowrap ${
+                          post.status === 'published'
+                            ? 'bg-emerald-100 text-emerald-800'
+                            : post.status === 'pending_review'
+                              ? 'bg-blue-100 text-blue-800'
+                              : post.status === 'scheduled'
+                                ? 'bg-purple-100 text-purple-800'
+                                : 'bg-amber-100 text-amber-800'
+                        }`}
                       >
-                        {post.seoScore}/100
+                        {post.status.replace('_', ' ')}
                       </span>
-                    ) : (
-                      <span className="text-gray-400">—</span>
-                    )}
-                  </td>
-                  <td className="py-3.5 px-4 text-xs text-gray-600 whitespace-nowrap">
-                    {post.date}
-                  </td>
-                  <td className="py-3.5 px-4">
-                    <div className="flex items-center justify-end gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => onNavigateSection('blog-editor', post.id)}
-                        title="Edit"
-                        className="p-1.5 rounded border border-gray-200 text-gray-700 hover:text-[#d01d21] hover:border-[#d01d21]/40 cursor-pointer"
-                      >
-                        <Pencil className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onPreviewArticle(post)}
-                        title="Preview"
-                        className="p-1.5 rounded border border-gray-200 text-gray-700 hover:text-[#d01d21] cursor-pointer"
-                      >
-                        <Eye className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        disabled={actionBusyId === post.id}
-                        onClick={() => handleDuplicate(post)}
-                        title="Duplicate as Draft"
-                        className="p-1.5 rounded border border-gray-200 text-gray-700 hover:text-[#d01d21] cursor-pointer"
-                      >
-                        <Copy className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        disabled={actionBusyId === post.id}
-                        onClick={() => handleTogglePublish(post)}
-                        className="px-2.5 py-1 rounded border border-gray-200 text-[11px] font-semibold text-gray-700 hover:bg-gray-100 cursor-pointer"
-                      >
-                        {post.status === 'published' ? 'Unpublish' : 'Publish'}
-                      </button>
-                      {post.status === 'published' && (
-                        <a
-                          href={`/blogs/${post.slug}`}
-                          target="_blank"
-                          rel="noreferrer"
-                          title="Open Public URL"
-                          className="p-1.5 rounded border border-gray-200 text-gray-600 hover:text-[#d01d21]"
+                    </td>
+                    <td className="py-3 px-3 text-xs font-semibold tabular-nums whitespace-nowrap hidden sm:table-cell">
+                      {typeof post.seoScore === 'number' ? (
+                        <span
+                          className={
+                            post.seoScore >= 80
+                              ? 'text-emerald-700'
+                              : post.seoScore >= 55
+                                ? 'text-amber-700'
+                                : 'text-red-700'
+                          }
                         >
-                          <ExternalLink className="w-3.5 h-3.5" />
-                        </a>
+                          {post.seoScore}/100
+                        </span>
+                      ) : (
+                        <span className="text-gray-400">—</span>
                       )}
-                      {post.fromFirestore &&
-                        (confirmDeleteId === post.id ? (
+                    </td>
+                    <td className="py-3 px-3 text-xs text-gray-600 whitespace-nowrap hidden md:table-cell">
+                      {post.date}
+                    </td>
+                    <td className="py-3 px-4 w-[1%] whitespace-nowrap">
+                      <div className="flex items-center justify-end gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => onNavigateSection('blog-editor', post.id)}
+                          title="Edit"
+                          aria-label={`Edit ${post.title}`}
+                          className="p-1.5 rounded border border-gray-200 text-gray-700 hover:text-[#d01d21] hover:border-[#d01d21]/40 cursor-pointer shrink-0"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onPreviewArticle(post)}
+                          title="Preview"
+                          aria-label={`Preview ${post.title}`}
+                          className="p-1.5 rounded border border-gray-200 text-gray-700 hover:text-[#d01d21] cursor-pointer shrink-0"
+                        >
+                          <Eye className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={actionBusyId === post.id}
+                          onClick={() => handleDuplicate(post)}
+                          title="Duplicate as Draft"
+                          aria-label={`Duplicate ${post.title}`}
+                          className="p-1.5 rounded border border-gray-200 text-gray-700 hover:text-[#d01d21] cursor-pointer shrink-0 disabled:opacity-50"
+                        >
+                          <Copy className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={actionBusyId === post.id}
+                          onClick={() => handleTogglePublish(post)}
+                          className="px-2.5 py-1 rounded border border-gray-200 text-[11px] font-semibold text-gray-700 hover:bg-gray-100 cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-50"
+                        >
+                          {post.status === 'published' ? 'Unpublish' : 'Publish'}
+                        </button>
+                        {post.status === 'published' && (
+                          <a
+                            href={`/blogs/${post.slug}`}
+                            target="_blank"
+                            rel="noreferrer"
+                            title="Open Public URL"
+                            aria-label={`Open ${post.title}`}
+                            className="p-1.5 rounded border border-gray-200 text-gray-600 hover:text-[#d01d21] shrink-0"
+                          >
+                            <ExternalLink className="w-3.5 h-3.5" />
+                          </a>
+                        )}
+                        {confirmDeleteId === post.id ? (
                           <button
                             type="button"
                             disabled={actionBusyId === post.id}
                             onClick={() => handleDelete(post.id)}
-                            className="px-2.5 py-1 rounded bg-[#d01d21] text-white text-[11px] font-bold cursor-pointer"
+                            className="px-2.5 py-1 rounded bg-[#d01d21] text-white text-[11px] font-bold cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-50"
                           >
                             Confirm?
                           </button>
                         ) : (
                           <button
                             type="button"
+                            disabled={actionBusyId === post.id}
                             onClick={() => setConfirmDeleteId(post.id)}
                             title="Delete"
-                            className="p-1.5 rounded border border-gray-200 text-gray-500 hover:text-[#d01d21] cursor-pointer"
+                            aria-label={`Delete ${post.title}`}
+                            className="p-1.5 rounded border border-gray-200 text-gray-500 hover:text-[#d01d21] cursor-pointer shrink-0 disabled:opacity-50"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>
-                        ))}
-                    </div>
-                  </td>
-                </tr>
-              ))
-            )}
-          </tbody>
-        </table>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
       </div>
 
       {totalPages > 1 && (

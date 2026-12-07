@@ -152,6 +152,8 @@ const LOCAL_BACKUP_KEY = 'cu_cms_local_backup_v1';
 
 interface ServerCmsCache {
   blogs: CmsBlogPost[];
+  deletedBlogIds: string[];
+  hiddenBlogIds: string[];
   categories: BlogCategoryItem[];
   authors: BlogAuthorItem[];
   media: MediaLibraryItem[];
@@ -178,6 +180,8 @@ function writeLocalCmsBackup(next: ServerCmsCache): void {
       .slice(0, 25);
     const payload = {
       blogs: next.blogs.slice(0, 80),
+      deletedBlogIds: next.deletedBlogIds.slice(0, 200),
+      hiddenBlogIds: next.hiddenBlogIds.slice(0, 200),
       categories: next.categories.slice(0, 80),
       authors: next.authors.slice(0, 50),
       media: compactMedia,
@@ -193,6 +197,12 @@ const initialLocalBackup = readLocalCmsBackup();
 
 const serverCmsCache: ServerCmsCache = {
   blogs: Array.isArray(initialLocalBackup.blogs) ? initialLocalBackup.blogs : [],
+  deletedBlogIds: Array.isArray(initialLocalBackup.deletedBlogIds)
+    ? initialLocalBackup.deletedBlogIds
+    : [],
+  hiddenBlogIds: Array.isArray(initialLocalBackup.hiddenBlogIds)
+    ? initialLocalBackup.hiddenBlogIds
+    : [],
   categories: Array.isArray(initialLocalBackup.categories) ? initialLocalBackup.categories : [],
   authors: Array.isArray(initialLocalBackup.authors) ? initialLocalBackup.authors : [],
   media: Array.isArray(initialLocalBackup.media) ? initialLocalBackup.media : [],
@@ -268,12 +278,15 @@ function sanitizeAuthorsForPublicMeta(authors: BlogAuthorItem[]): BlogAuthorItem
 
 function mergeBlogsIntoCache(incoming: CmsBlogPost[], onlyPublished = false): void {
   if (!Array.isArray(incoming) || incoming.length === 0) return;
+  const deletedSet = new Set(serverCmsCache.deletedBlogIds);
   const merged = new Map<string, CmsBlogPost>();
   for (const existing of serverCmsCache.blogs) {
-    merged.set(existing.id, existing);
+    if (!deletedSet.has(existing.id)) {
+      merged.set(existing.id, existing);
+    }
   }
   for (const b of incoming) {
-    if (!b?.id) continue;
+    if (!b?.id || deletedSet.has(b.id)) continue;
     if (onlyPublished && b.status !== 'published') continue;
     const prev = merged.get(b.id);
     if (!prev || getBlogVersionTimestamp(b) >= getBlogVersionTimestamp(prev)) {
@@ -344,6 +357,13 @@ async function hydratePublicServerCms(force = false): Promise<void> {
         if (typeof data.supabaseCmsReady === 'boolean') {
           setSupabaseCmsReady(data.supabaseCmsReady);
         }
+        if (Array.isArray(data.hiddenBlogIds)) {
+          serverCmsCache.hiddenBlogIds = data.hiddenBlogIds;
+          const hiddenSet = new Set(data.hiddenBlogIds);
+          serverCmsCache.blogs = serverCmsCache.blogs.filter(
+            (b) => !(hiddenSet.has(b.id) && b.status === 'published')
+          );
+        }
         if (Array.isArray(data.blogs)) {
           mergeBlogsIntoCache(data.blogs, true);
         }
@@ -403,11 +423,12 @@ async function hydratePublicServerCms(force = false): Promise<void> {
 }
 
 async function getCmsAdminSession(
-  errorMessage = 'Admin sign-in is required.'
+  errorMessage = 'Admin sign-in is required.',
+  forceRefresh = false
 ): Promise<{ authHeader: string; uid: string; hasFirebaseAuth: boolean }> {
   const fbUser = auth.currentUser;
   if (fbUser) {
-    const token = await fbUser.getIdToken();
+    const token = await fbUser.getIdToken(forceRefresh);
     return {
       authHeader: `Bearer ${token}`,
       uid: fbUser.uid,
@@ -416,7 +437,14 @@ async function getCmsAdminSession(
   }
 
   const { data } = await supabase.auth.getSession();
-  const session = data.session;
+  let session = data.session;
+  const expiresAtMs = session?.expires_at ? session.expires_at * 1000 : 0;
+  if (session && (forceRefresh || (expiresAtMs > 0 && expiresAtMs - Date.now() < 60_000))) {
+    const { data: refreshed } = await supabase.auth.refreshSession();
+    if (refreshed.session) {
+      session = refreshed.session;
+    }
+  }
   if (session?.access_token && session.user?.id) {
     return {
       authHeader: `Bearer ${session.access_token}`,
@@ -428,19 +456,47 @@ async function getCmsAdminSession(
   throw new Error(errorMessage);
 }
 
+async function fetchAdminCmsWithAuth(
+  url: string,
+  init: RequestInit = {},
+  errorMessage = 'Admin sign-in is required.'
+): Promise<Response> {
+  const session = await getCmsAdminSession(errorMessage, false);
+  const res = await fetch(url, {
+    ...init,
+    headers: {
+      ...(init.headers || {}),
+      Authorization: session.authHeader,
+    },
+  });
+  if (res.status === 401) {
+    const freshSession = await getCmsAdminSession(errorMessage, true);
+    return fetch(url, {
+      ...init,
+      headers: {
+        ...(init.headers || {}),
+        Authorization: freshSession.authHeader,
+      },
+    });
+  }
+  return res;
+}
+
 async function hydrateAdminServerCms(): Promise<void> {
   try {
-    const session = await getCmsAdminSession();
     try {
-      const res = await fetch('/api/admin/cms/bootstrap', {
-        headers: { Authorization: session.authHeader },
-      });
+      const res = await fetchAdminCmsWithAuth('/api/admin/cms/bootstrap');
       if (res.ok) {
         const data = (await res.json()) as Partial<ServerCmsCache> & {
           supabaseCmsReady?: boolean;
         };
         if (typeof data.supabaseCmsReady === 'boolean') {
           setSupabaseCmsReady(data.supabaseCmsReady);
+        }
+        if (Array.isArray(data.deletedBlogIds)) {
+          serverCmsCache.deletedBlogIds = data.deletedBlogIds;
+          const deletedSet = new Set(data.deletedBlogIds);
+          serverCmsCache.blogs = serverCmsCache.blogs.filter((b) => !deletedSet.has(b.id));
         }
         if (Array.isArray(data.blogs)) mergeBlogsIntoCache(data.blogs, false);
         if (Array.isArray(data.categories)) mergeCategoriesIntoCache(data.categories);
@@ -695,14 +751,21 @@ function mergeBlogsList(
   firestoreDocs: CmsBlogPost[],
   onlyPublished: boolean
 ): CmsBlogPost[] {
+  const deletedSet = new Set(serverCmsCache.deletedBlogIds);
+  const hiddenSet = onlyPublished
+    ? new Set([...serverCmsCache.deletedBlogIds, ...serverCmsCache.hiddenBlogIds])
+    : deletedSet;
   const byId = new Map<string, CmsBlogPost>();
   for (const def of BLOG_ARTICLES_LIST.map(mapDefaultArticleToCms)) {
+    if (hiddenSet.has(def.id)) continue;
     byId.set(def.id, def);
   }
   for (const fsDoc of firestoreDocs) {
+    if (deletedSet.has(fsDoc.id)) continue;
     byId.set(fsDoc.id, fsDoc);
   }
   for (const srvDoc of serverCmsCache.blogs) {
+    if (deletedSet.has(srvDoc.id)) continue;
     const existing = byId.get(srvDoc.id);
     if (!existing) {
       byId.set(srvDoc.id, srvDoc);
@@ -722,7 +785,7 @@ function mergeBlogsList(
 
   let list = Array.from(byId.values());
   if (onlyPublished) {
-    list = list.filter((b) => b.status === 'published');
+    list = list.filter((b) => b.status === 'published' && !hiddenSet.has(b.id));
   }
   list.sort((a, b) => (b.sortTimestamp || 0) - (a.sortTimestamp || 0));
   return list;
@@ -925,6 +988,7 @@ function buildFirestoreBlogPayload(blog: CmsBlogPost): Record<string, unknown> {
   if (blog.ogDescription) payload.ogDescription = String(blog.ogDescription).slice(0, 320);
   if (
     blog.ogImage &&
+    blog.ogImage !== blog.featuredImage &&
     !blog.ogImage.startsWith('/cms-uploads/') &&
     blog.ogImage.length <= 249000
   ) {
@@ -938,10 +1002,6 @@ function buildFirestoreBlogPayload(blog: CmsBlogPost): Record<string, unknown> {
 }
 
 export async function saveBlogPostToFirestore(input: SaveBlogInput): Promise<string> {
-  const session = await getCmsAdminSession(
-    'You must be signed in as an admin to save blog posts.'
-  );
-
   const cleanSlug =
     (input.existingDocId || slugifyText(input.slug || input.title, 90)) ||
     `blog-${Date.now()}`;
@@ -962,21 +1022,24 @@ export async function saveBlogPostToFirestore(input: SaveBlogInput): Promise<str
     });
 
   // 1. Save via authenticated Server CMS API
-  const serverRes = await fetch('/api/admin/cms/blogs', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: session.authHeader,
+  const serverRes = await fetchAdminCmsWithAuth(
+    '/api/admin/cms/blogs',
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        ...input,
+        slug: cleanSlug,
+        contentHtml: sanitizedHtml,
+        paragraphs,
+        readTime,
+        date: displayDate,
+      }),
     },
-    body: JSON.stringify({
-      ...input,
-      slug: cleanSlug,
-      contentHtml: sanitizedHtml,
-      paragraphs,
-      readTime,
-      date: displayDate,
-    }),
-  });
+    'You must be signed in as an admin to save blog posts.'
+  );
 
   const serverBody = (await serverRes.json().catch(() => ({}))) as {
     blog?: CmsBlogPost;
@@ -984,13 +1047,19 @@ export async function saveBlogPostToFirestore(input: SaveBlogInput): Promise<str
     error?: string;
   };
   if (!serverRes.ok || !serverBody.blog) {
-    throw new Error(serverBody.error || 'Failed to save blog post.');
+    throw new Error(serverBody.error || `Failed to save blog post (${serverRes.status}).`);
   }
 
   serverCmsCache.blogs = [
     serverBody.blog,
     ...serverCmsCache.blogs.filter((b) => b.id !== serverBody.blog!.id),
   ];
+  serverCmsCache.deletedBlogIds = serverCmsCache.deletedBlogIds.filter(
+    (dId) => dId !== serverBody.blog!.id && dId !== serverBody.blog!.slug
+  );
+  serverCmsCache.hiddenBlogIds = serverCmsCache.hiddenBlogIds.filter(
+    (hId) => hId !== serverBody.blog!.id && hId !== serverBody.blog!.slug
+  );
   emitServerCmsChange();
 
   await persistBlogToSupabaseDirect(serverBody.blog, serverBody.supabasePersisted);
@@ -1015,7 +1084,7 @@ export async function saveBlogPostToFirestore(input: SaveBlogInput): Promise<str
       const detail = err instanceof Error ? err.message : String(err);
       console.error('Cloud Firestore blog save error:', { cleanSlug, detail });
       throw new Error(
-        `Cloud Firestore save failed: ${detail}. Check that your image size & fields are valid so this blog does not stay only on temporary session storage.`
+        `Cloud Firestore save failed: ${detail}. Check that your image size & fields are valid.`
       );
     }
   }
@@ -1028,15 +1097,17 @@ export async function updateBlogStatus(
   status: BlogWorkflowStatus,
   fallbackPost?: CmsBlogPost
 ): Promise<void> {
-  const session = await getCmsAdminSession('Admin sign-in is required to update blog status.');
-  const res = await fetch(`/api/admin/cms/blogs/${encodeURIComponent(id)}/status`, {
-    method: 'PATCH',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: session.authHeader,
+  const res = await fetchAdminCmsWithAuth(
+    `/api/admin/cms/blogs/${encodeURIComponent(id)}/status`,
+    {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ status, fallbackPost }),
     },
-    body: JSON.stringify({ status, fallbackPost }),
-  });
+    'Admin sign-in is required to update blog status.'
+  );
   const body = (await res.json().catch(() => ({}))) as {
     blog?: CmsBlogPost;
     supabasePersisted?: boolean;
@@ -1050,6 +1121,16 @@ export async function updateBlogStatus(
     body.blog,
     ...serverCmsCache.blogs.filter((b) => b.id !== body.blog!.id),
   ];
+  serverCmsCache.deletedBlogIds = serverCmsCache.deletedBlogIds.filter(
+    (dId) => dId !== id && dId !== body.blog!.id
+  );
+  if (status === 'published') {
+    serverCmsCache.hiddenBlogIds = serverCmsCache.hiddenBlogIds.filter(
+      (hId) => hId !== id && hId !== body.blog!.id
+    );
+  } else if (!serverCmsCache.hiddenBlogIds.includes(id)) {
+    serverCmsCache.hiddenBlogIds = [id, ...serverCmsCache.hiddenBlogIds];
+  }
   emitServerCmsChange();
 
   await persistBlogToSupabaseDirect(body.blog, body.supabasePersisted);
@@ -1081,11 +1162,13 @@ export async function updateBlogStatus(
 }
 
 export async function deleteBlogPost(id: string): Promise<void> {
-  const session = await getCmsAdminSession('Admin sign-in is required to delete blog posts.');
-  const res = await fetch(`/api/admin/cms/blogs/${encodeURIComponent(id)}`, {
-    method: 'DELETE',
-    headers: { Authorization: session.authHeader },
-  });
+  const res = await fetchAdminCmsWithAuth(
+    `/api/admin/cms/blogs/${encodeURIComponent(id)}`,
+    {
+      method: 'DELETE',
+    },
+    'Admin sign-in is required to delete blog posts.'
+  );
   const deleteBody = (await res.json().catch(() => ({}))) as {
     supabasePersisted?: boolean;
     error?: string;
@@ -1095,6 +1178,12 @@ export async function deleteBlogPost(id: string): Promise<void> {
   }
 
   serverCmsCache.blogs = serverCmsCache.blogs.filter((b) => b.id !== id && b.slug !== id);
+  if (!serverCmsCache.deletedBlogIds.includes(id)) {
+    serverCmsCache.deletedBlogIds = [id, ...serverCmsCache.deletedBlogIds].slice(0, 200);
+  }
+  if (!serverCmsCache.hiddenBlogIds.includes(id)) {
+    serverCmsCache.hiddenBlogIds = [id, ...serverCmsCache.hiddenBlogIds].slice(0, 200);
+  }
   emitServerCmsChange();
 
   await deleteBlogFromSupabaseDirect(id, deleteBody.supabasePersisted);
@@ -1156,22 +1245,24 @@ export async function saveCategory(
   description: string,
   existingId?: string | null
 ): Promise<string> {
-  const session = await getCmsAdminSession('Admin sign-in is required to save categories.');
   const slug = existingId || slugifyText(slugInput || name, 80) || `cat-${Date.now()}`;
 
-  const res = await fetch('/api/admin/cms/categories', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: session.authHeader,
+  const res = await fetchAdminCmsWithAuth(
+    '/api/admin/cms/categories',
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        existingId,
+        name,
+        slug,
+        description,
+      }),
     },
-    body: JSON.stringify({
-      existingId,
-      name,
-      slug,
-      description,
-    }),
-  });
+    'Admin sign-in is required to save categories.'
+  );
   const body = (await res.json().catch(() => ({}))) as {
     category?: BlogCategoryItem;
     supabasePersisted?: boolean;
@@ -1223,11 +1314,13 @@ export async function saveCategory(
 }
 
 export async function deleteCategory(id: string): Promise<void> {
-  const session = await getCmsAdminSession('Admin sign-in is required to delete categories.');
-  const res = await fetch(`/api/admin/cms/categories/${encodeURIComponent(id)}`, {
-    method: 'DELETE',
-    headers: { Authorization: session.authHeader },
-  });
+  const res = await fetchAdminCmsWithAuth(
+    `/api/admin/cms/categories/${encodeURIComponent(id)}`,
+    {
+      method: 'DELETE',
+    },
+    'Admin sign-in is required to delete categories.'
+  );
   const deleteBody = (await res.json().catch(() => ({}))) as {
     supabasePersisted?: boolean;
     error?: string;
@@ -1304,21 +1397,23 @@ export async function saveAuthor(input: {
   email: string;
   avatarUrl?: string;
 }): Promise<string> {
-  const session = await getCmsAdminSession('Admin sign-in is required to save authors.');
   const cleanAvatar = (input.avatarUrl || '').trim();
   if (cleanAvatar && !isSafeHttpOrRelativeUrl(cleanAvatar, true)) {
     throw new Error('Avatar image URL must start with https://, http://, or /.');
   }
 
   const slug = input.id || slugifyText(input.name, 80) || `author-${Date.now()}`;
-  const res = await fetch('/api/admin/cms/authors', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: session.authHeader,
+  const res = await fetchAdminCmsWithAuth(
+    '/api/admin/cms/authors',
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ ...input, id: slug, avatarUrl: cleanAvatar }),
     },
-    body: JSON.stringify({ ...input, id: slug, avatarUrl: cleanAvatar }),
-  });
+    'Admin sign-in is required to save authors.'
+  );
   const body = (await res.json().catch(() => ({}))) as {
     author?: BlogAuthorItem;
     supabasePersisted?: boolean;
@@ -1369,11 +1464,13 @@ export async function saveAuthor(input: {
 }
 
 export async function deleteAuthor(id: string): Promise<void> {
-  const session = await getCmsAdminSession('Admin sign-in is required to delete authors.');
-  const res = await fetch(`/api/admin/cms/authors/${encodeURIComponent(id)}`, {
-    method: 'DELETE',
-    headers: { Authorization: session.authHeader },
-  });
+  const res = await fetchAdminCmsWithAuth(
+    `/api/admin/cms/authors/${encodeURIComponent(id)}`,
+    {
+      method: 'DELETE',
+    },
+    'Admin sign-in is required to delete authors.'
+  );
   const deleteBody = (await res.json().catch(() => ({}))) as {
     supabasePersisted?: boolean;
     error?: string;
@@ -1468,6 +1565,8 @@ function readFileAsDataUrl(file: File): Promise<string> {
   });
 }
 
+let firebaseStorageUnavailable = false;
+
 async function compressImageToDataUrl(
   file: File,
   maxWidth = 1280,
@@ -1519,6 +1618,17 @@ async function compressImageToDataUrl(
       if (!ctx) throw new Error('Canvas 2D context unavailable.');
       ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
 
+      // Prepare white-backdrop canvas only if JPEG fallback is needed (prevents black fill on transparent PNGs)
+      const jpgCanvas = document.createElement('canvas');
+      jpgCanvas.width = targetWidth;
+      jpgCanvas.height = targetHeight;
+      const jpgCtx = jpgCanvas.getContext('2d');
+      if (jpgCtx) {
+        jpgCtx.fillStyle = '#ffffff';
+        jpgCtx.fillRect(0, 0, jpgCanvas.width, jpgCanvas.height);
+        jpgCtx.drawImage(img, 0, 0, jpgCanvas.width, jpgCanvas.height);
+      }
+
       for (const quality of [0.85, 0.74, 0.62, 0.48, 0.36]) {
         const webpCandidate = canvas.toDataURL('image/webp', quality);
         if (webpCandidate.startsWith('data:image/webp')) {
@@ -1536,7 +1646,7 @@ async function compressImageToDataUrl(
           }
         }
 
-        const jpgCandidate = canvas.toDataURL('image/jpeg', quality);
+        const jpgCandidate = (jpgCtx ? jpgCanvas : canvas).toDataURL('image/jpeg', quality);
         const jpgItem = {
           dataUrl: jpgCandidate,
           width: canvas.width,
@@ -1573,8 +1683,6 @@ export async function uploadCmsMediaFile(
   altText = '',
   maxBytes = 210_000
 ): Promise<MediaLibraryItem> {
-  const session = await getCmsAdminSession('Admin sign-in is required to upload media.');
-
   const allowedTypes = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
   const fileType = file.type.toLowerCase();
   const hasAllowedExt = /\.(jpe?g|png|webp|gif)$/i.test(file.name);
@@ -1589,22 +1697,25 @@ export async function uploadCmsMediaFile(
   const prepared = await compressImageToDataUrl(file, maxWidth, maxBytes);
   const title = file.name.replace(/\.[^.]+$/, '').slice(0, 120) || 'Uploaded Image';
 
-  const uploadRes = await fetch('/api/admin/cms/media/upload', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: session.authHeader,
+  const uploadRes = await fetchAdminCmsWithAuth(
+    '/api/admin/cms/media/upload',
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        fileName: file.name,
+        mimeType: prepared.mimeType || file.type || 'image/webp',
+        dataBase64: prepared.dataUrl,
+        altText: altText.trim() || title,
+        title,
+        width: prepared.width,
+        height: prepared.height,
+      }),
     },
-    body: JSON.stringify({
-      fileName: file.name,
-      mimeType: prepared.mimeType || file.type || 'image/webp',
-      dataBase64: prepared.dataUrl,
-      altText: altText.trim() || title,
-      title,
-      width: prepared.width,
-      height: prepared.height,
-    }),
-  });
+    'Admin sign-in is required to upload media.'
+  );
 
   const uploadBody = (await uploadRes.json().catch(() => ({}))) as {
     item?: MediaLibraryItem;
@@ -1620,18 +1731,20 @@ export async function uploadCmsMediaFile(
 
   const fbUser = auth.currentUser;
   if (fbUser) {
-    try {
-      const safeName = slugifyText(file.name.replace(/\.[^.]+$/, ''), 48) || 'media';
-      const storageRef = ref(storage, `blog-media/${Date.now()}-${safeName}`);
-      const uploadPromise = uploadBytes(storageRef, file, { contentType: file.type }).then(() =>
-        getDownloadURL(storageRef)
-      );
-      const timeoutPromise = new Promise<string>((_, reject) =>
-        setTimeout(() => reject(new Error('storage-timeout')), 4500)
-      );
-      durableUrl = await Promise.race([uploadPromise, timeoutPromise]);
-    } catch {
-      // Keep compressed durable Data URL when Storage bucket is unavailable
+    if (!firebaseStorageUnavailable || prepared.dataUrl.length > 225_000) {
+      try {
+        const safeName = slugifyText(file.name.replace(/\.[^.]+$/, ''), 48) || 'media';
+        const storageRef = ref(storage, `blog-media/${Date.now()}-${safeName}`);
+        const uploadPromise = uploadBytes(storageRef, file, { contentType: file.type }).then(() =>
+          getDownloadURL(storageRef)
+        );
+        const timeoutPromise = new Promise<string>((_, reject) =>
+          setTimeout(() => reject(new Error('storage-timeout')), 2500)
+        );
+        durableUrl = await Promise.race([uploadPromise, timeoutPromise]);
+      } catch {
+        firebaseStorageUnavailable = true;
+      }
     }
 
     if (!durableUrl || durableUrl.startsWith('/cms-uploads/') || durableUrl.length > 249_000) {
@@ -1686,7 +1799,6 @@ export async function addMediaUrlEntry(
   title: string,
   altText: string
 ): Promise<MediaLibraryItem> {
-  const session = await getCmsAdminSession('Admin sign-in is required.');
   const cleanUrl = url.trim();
   if (!/^https?:\/\/|^\/(?!\/)|^data:image\//i.test(cleanUrl)) {
     throw new Error('Please enter a valid image URL (https://... or /assets/...).');
@@ -1695,14 +1807,17 @@ export async function addMediaUrlEntry(
     throw new Error('Image URL / data URI exceeds maximum cloud length. Use file upload or a hosted HTTPS URL.');
   }
 
-  const res = await fetch('/api/admin/cms/media/url', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: session.authHeader,
+  const res = await fetchAdminCmsWithAuth(
+    '/api/admin/cms/media/url',
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ url: cleanUrl, title, altText }),
     },
-    body: JSON.stringify({ url: cleanUrl, title, altText }),
-  });
+    'Admin sign-in is required.'
+  );
   const body = (await res.json().catch(() => ({}))) as {
     item?: MediaLibraryItem;
     supabasePersisted?: boolean;
@@ -1744,11 +1859,13 @@ export async function addMediaUrlEntry(
 }
 
 export async function deleteMediaItem(id: string): Promise<void> {
-  const session = await getCmsAdminSession('Admin sign-in is required.');
-  const res = await fetch(`/api/admin/cms/media/${encodeURIComponent(id)}`, {
-    method: 'DELETE',
-    headers: { Authorization: session.authHeader },
-  });
+  const res = await fetchAdminCmsWithAuth(
+    `/api/admin/cms/media/${encodeURIComponent(id)}`,
+    {
+      method: 'DELETE',
+    },
+    'Admin sign-in is required.'
+  );
   const deleteBody = (await res.json().catch(() => ({}))) as {
     supabasePersisted?: boolean;
     error?: string;
@@ -1834,7 +1951,6 @@ export function subscribeCmsSettings(onData: (settings: CmsSettingsDoc) => void)
 }
 
 export async function saveCmsSettings(settings: CmsSettingsDoc): Promise<void> {
-  const session = await getCmsAdminSession('Admin sign-in is required to save settings.');
   const cleanSiteUrl = settings.siteUrl.trim();
   if (cleanSiteUrl && !isSafeHttpOrRelativeUrl(cleanSiteUrl, false)) {
     throw new Error('Primary Domain / Site URL must start with https:// or http://.');
@@ -1844,18 +1960,21 @@ export async function saveCmsSettings(settings: CmsSettingsDoc): Promise<void> {
     throw new Error('Default OG Image URL must start with https://, http://, or /.');
   }
 
-  const res = await fetch('/api/admin/cms/settings', {
-    method: 'PUT',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: session.authHeader,
+  const res = await fetchAdminCmsWithAuth(
+    '/api/admin/cms/settings',
+    {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        ...settings,
+        siteUrl: cleanSiteUrl,
+        defaultOgImage: cleanDefaultOgImage,
+      }),
     },
-    body: JSON.stringify({
-      ...settings,
-      siteUrl: cleanSiteUrl,
-      defaultOgImage: cleanDefaultOgImage,
-    }),
-  });
+    'Admin sign-in is required to save settings.'
+  );
   const body = (await res.json().catch(() => ({}))) as {
     settings?: CmsSettingsDoc;
     supabasePersisted?: boolean;
@@ -1904,12 +2023,13 @@ export async function syncLocalCmsToFirestore(): Promise<{ syncedBlogs: number }
   await hydrateAdminServerCms();
 
   const localBackup = readLocalCmsBackup();
+  const deletedSet = new Set(serverCmsCache.deletedBlogIds);
   const blogCandidates = new Map<string, CmsBlogPost>();
   for (const b of localBackup.blogs || []) {
-    if (b?.id) blogCandidates.set(b.id, b);
+    if (b?.id && !deletedSet.has(b.id)) blogCandidates.set(b.id, b);
   }
   for (const b of serverCmsCache.blogs) {
-    if (b?.id) blogCandidates.set(b.id, b);
+    if (b?.id && !deletedSet.has(b.id)) blogCandidates.set(b.id, b);
   }
 
   let existingSnapMap = new Map<string, number>();
@@ -1929,7 +2049,7 @@ export async function syncLocalCmsToFirestore(): Promise<{ syncedBlogs: number }
   let syncedBlogs = 0;
   for (const candidate of blogCandidates.values()) {
     const id = (candidate.slug || candidate.id || '').replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 128);
-    if (!id) continue;
+    if (!id || deletedSet.has(id)) continue;
     const localTs = getBlogVersionTimestamp(candidate);
     const fsTs = existingSnapMap.get(id);
     if (fsTs !== undefined && fsTs >= localTs) {
@@ -2012,18 +2132,19 @@ export async function syncLocalCmsToSupabase(): Promise<{
   }
 
   const localBackup = readLocalCmsBackup();
+  const deletedSet = new Set(serverCmsCache.deletedBlogIds);
   const candidates = new Map<string, CmsBlogPost>();
   for (const b of localBackup.blogs || []) {
-    if (b?.id) candidates.set(b.id, b);
+    if (b?.id && !deletedSet.has(b.id)) candidates.set(b.id, b);
   }
   for (const b of serverCmsCache.blogs) {
-    if (b?.id) candidates.set(b.id, b);
+    if (b?.id && !deletedSet.has(b.id)) candidates.set(b.id, b);
   }
 
   let syncedBlogs = 0;
   for (const blog of candidates.values()) {
     const cleanId = (blog.slug || blog.id || '').replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 128);
-    if (!cleanId) continue;
+    if (!cleanId || deletedSet.has(cleanId)) continue;
     const localTs = getBlogVersionTimestamp(blog);
     const remoteTs = existingMap.get(cleanId);
     if (remoteTs !== undefined && remoteTs >= localTs) continue;
@@ -2067,14 +2188,12 @@ export async function recheckSupabaseCmsReady(): Promise<boolean> {
 export async function checkSlugExistsInFirestore(slug: string): Promise<boolean> {
   const clean = slugifyText(slug, 90);
   if (!clean) return false;
-  if (BLOG_ARTICLES_LIST.some((b) => b.id === clean)) return true;
+  const deletedSet = new Set(serverCmsCache.deletedBlogIds);
+  if (!deletedSet.has(clean) && BLOG_ARTICLES_LIST.some((b) => b.id === clean)) return true;
   if (serverCmsCache.blogs.some((b) => b.id === clean || b.slug === clean)) return true;
 
   try {
-    const session = await getCmsAdminSession();
-    const res = await fetch(`/api/admin/cms/check-slug/${encodeURIComponent(clean)}`, {
-      headers: { Authorization: session.authHeader },
-    });
+    const res = await fetchAdminCmsWithAuth(`/api/admin/cms/check-slug/${encodeURIComponent(clean)}`);
     if (res.ok) {
       const body = (await res.json()) as { exists?: boolean };
       if (body.exists) return true;

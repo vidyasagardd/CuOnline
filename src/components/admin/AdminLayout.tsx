@@ -1,6 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
-  AlertTriangle,
   ArrowLeft,
   BookOpen,
   Check,
@@ -203,7 +202,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
     getSupabaseCmsReady()
   );
   const [copiedItem, setCopiedItem] = useState<'domain' | 'sql' | null>(null);
-  const [showSqlHelper, setShowSqlHelper] = useState(false);
+  const [syncModalOpen, setSyncModalOpen] = useState(false);
   const [checkingSupabase, setCheckingSupabase] = useState(false);
 
   const currentHostname =
@@ -262,12 +261,11 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
         setCloudSyncNotice(
           'Supabase Postgres CMS is connected! All blog posts, images, and settings now save permanently.'
         );
-        setShowSqlHelper(false);
+        setSyncModalOpen(false);
       } else {
         setCloudSyncError(
           'Supabase CMS tables are not created yet. Click "Copy CMS SQL", paste it in Supabase SQL Editor, click Run, and then click "Verify Database".'
         );
-        setShowSqlHelper(true);
       }
     } finally {
       setCheckingSupabase(false);
@@ -1187,19 +1185,48 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
             </h1>
           </div>
 
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+            {(hasFirebaseAuth || supabaseCmsReady === true) && (
+              <button
+                type="button"
+                onClick={() => {
+                  setCloudSyncError('');
+                  setSyncModalOpen(true);
+                }}
+                title="Permanent Cloud Sync Active"
+                className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-emerald-200 bg-emerald-50 text-emerald-800 text-xs font-semibold hover:bg-emerald-100 cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <span className="w-2 h-2 rounded-full bg-emerald-500" />
+                <span>Cloud Synced</span>
+              </button>
+            )}
+
+            {hasSupabaseAuth && !hasFirebaseAuth && supabaseCmsReady === false && (
+              <button
+                type="button"
+                onClick={() => {
+                  setCloudSyncError('');
+                  setSyncModalOpen(true);
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Database className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                <span>Cloud Sync Setup</span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={onExitAdmin}
-              className="px-3.5 py-2 rounded-lg border border-gray-200 bg-white text-xs sm:text-[13px] font-semibold text-gray-800 hover:bg-gray-50 cursor-pointer inline-flex items-center gap-2 shadow-[0_1px_2px_rgba(0,0,0,0.03)] transition-colors"
+              className="px-3.5 py-2 rounded-lg border border-gray-200 bg-white text-xs sm:text-[13px] font-semibold text-gray-800 hover:bg-gray-50 cursor-pointer inline-flex items-center gap-2 shadow-[0_1px_2px_rgba(0,0,0,0.03)] transition-colors whitespace-nowrap shrink-0"
             >
               <Eye className="w-4 h-4 text-gray-800 shrink-0" />
-              <span>View Site</span>
+              <span className="hidden sm:inline">View Site</span>
             </button>
             <button
               type="button"
               onClick={() => onNavigateSection('blog-editor', null)}
-              className="px-4 py-2 rounded-lg bg-[#dc2626] hover:bg-[#b91c1c] text-white text-xs sm:text-[13px] font-semibold inline-flex items-center gap-1.5 cursor-pointer shadow-sm transition-colors"
+              className="px-3.5 sm:px-4 py-2 rounded-lg bg-[#dc2626] hover:bg-[#b91c1c] text-white text-xs sm:text-[13px] font-semibold inline-flex items-center gap-1.5 cursor-pointer shadow-sm transition-colors whitespace-nowrap shrink-0"
             >
               <Plus className="w-4 h-4 stroke-[2.5] shrink-0" />
               <span>New Blog</span>
@@ -1208,180 +1235,12 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
         </header>
 
         <main className="flex-1 p-4 sm:p-6 lg:px-7 lg:py-6 max-w-[1440px] w-full mx-auto space-y-5">
-          {hasSupabaseAuth && !hasFirebaseAuth && supabaseCmsReady === true && (
-            <div className="rounded-xl border border-emerald-200 bg-emerald-50/90 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-              <div className="flex items-center gap-2.5 text-xs sm:text-sm text-emerald-950">
-                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                <span>
-                  <strong className="font-semibold">Permanent Database Active (Supabase Postgres)</strong>
-                  {' — '}All blogs, uploaded images, categories, and settings save permanently.
-                </span>
-              </div>
-              <button
-                type="button"
-                disabled={submittingAuth}
-                onClick={handleGoogleSignIn}
-                className="text-xs font-semibold text-emerald-800 hover:text-emerald-950 underline cursor-pointer shrink-0 text-left sm:text-right"
-              >
-                {submittingAuth ? 'Connecting...' : 'Also link Google Cloud Sync (Optional)'}
-              </button>
-            </div>
-          )}
-
-          {hasSupabaseAuth && !hasFirebaseAuth && supabaseCmsReady !== true && (
-            <div className="rounded-xl border border-amber-300 bg-amber-50 p-4 space-y-3">
-              <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-3">
-                <div className="flex items-start gap-3">
-                  <AlertTriangle className="w-5 h-5 text-amber-700 shrink-0 mt-0.5" />
-                  <div className="space-y-1 text-xs sm:text-sm text-amber-950">
-                    <p className="font-bold">
-                      Temporary Session Storage Active — Enable Permanent Cloud Storage (1-Time Setup)
-                    </p>
-                    <p className="text-amber-900">
-                      You signed in via Email &amp; Password only. Enable permanent saving either by
-                      connecting Google Cloud Sync (Cloud Firestore) OR activating Supabase Postgres
-                      CMS tables so Email-only logins save forever on{' '}
-                      <span className="font-semibold">{currentHostname}</span>.
-                    </p>
-                    {cloudSyncError && (
-                      <div className="mt-2 rounded-lg bg-red-50 border border-red-200 px-3 py-2 text-xs text-[#b91c1c] font-semibold space-y-2">
-                        <p>{cloudSyncError}</p>
-                        {unauthorizedHost && (
-                          <div className="flex flex-wrap items-center gap-2 pt-0.5">
-                            <button
-                              type="button"
-                              onClick={() => void copyHelperText(unauthorizedHost, 'domain')}
-                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded bg-white border border-red-200 text-[#991b1b] font-semibold hover:bg-red-100 cursor-pointer"
-                            >
-                              {copiedItem === 'domain' ? (
-                                <Check className="w-3.5 h-3.5 text-emerald-600" />
-                              ) : (
-                                <Copy className="w-3.5 h-3.5" />
-                              )}
-                              <span>
-                                {copiedItem === 'domain'
-                                  ? 'Copied!'
-                                  : `Copy "${unauthorizedHost}"`}
-                              </span>
-                            </button>
-                            <a
-                              href={FIREBASE_AUTH_SETTINGS_URL}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded bg-white border border-red-200 text-[#991b1b] font-semibold hover:bg-red-100"
-                            >
-                              <ExternalLink className="w-3.5 h-3.5" />
-                              <span>Add in Firebase Authorized Domains</span>
-                            </a>
-                            <a
-                              href={PREAUTHORIZED_ADMIN_URL}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded bg-white border border-gray-300 text-gray-800 font-semibold hover:bg-gray-50"
-                            >
-                              <ExternalLink className="w-3.5 h-3.5" />
-                              <span>Open Pre-Authorized Admin URL</span>
-                            </a>
-                          </div>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2 shrink-0">
-                  <button
-                    type="button"
-                    disabled={submittingAuth}
-                    onClick={handleGoogleSignIn}
-                    className="px-4 py-2 rounded-lg bg-[#d01d21] hover:bg-[#b2171b] text-white text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
-                  >
-                    <Cloud className="w-4 h-4" />
-                    <span>{submittingAuth ? 'Connecting...' : 'Connect Google Cloud Sync'}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setShowSqlHelper((prev) => !prev)}
-                    className="px-3.5 py-2 rounded-lg border border-amber-400 bg-white hover:bg-amber-100 text-amber-950 text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <Database className="w-4 h-4 text-amber-700" />
-                    <span>Save via Supabase SQL (Email Only)</span>
-                  </button>
-                  {googlePopupBlocked && (
-                    <>
-                      <button
-                        type="button"
-                        onClick={handleGoogleRedirectSignIn}
-                        className="px-3 py-2 rounded-lg border border-amber-400 bg-white text-amber-900 text-xs font-semibold hover:bg-amber-100 cursor-pointer"
-                      >
-                        Try Redirect Sign-In
-                      </button>
-                      <a
-                        href="/admin/"
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="px-3 py-2 rounded-lg border border-amber-400 bg-white text-amber-900 text-xs font-semibold hover:bg-amber-100 inline-flex items-center gap-1"
-                      >
-                        <ExternalLink className="w-3.5 h-3.5" />
-                        <span>New Tab</span>
-                      </a>
-                    </>
-                  )}
-                </div>
-              </div>
-
-              {(showSqlHelper || Boolean(unauthorizedHost)) && (
-                <div className="rounded-lg bg-white border border-amber-200 p-3.5 space-y-2.5 text-xs text-gray-800">
-                  <p className="font-semibold text-gray-900">
-                    No Google login needed — activate permanent Supabase Postgres blog storage in 20 seconds:
-                  </p>
-                  <ol className="list-decimal list-inside space-y-1 text-gray-700">
-                    <li>Click <strong>Copy CMS SQL</strong> below.</li>
-                    <li>Open <strong>Supabase SQL Editor</strong>, paste, and click <strong>Run</strong>.</li>
-                    <li>Come back and click <strong>Verify Database</strong> — Email logins will sync permanently forever.</li>
-                  </ol>
-                  <div className="flex flex-wrap items-center gap-2 pt-1">
-                    <button
-                      type="button"
-                      onClick={() => void copyHelperText(SUPABASE_CMS_SQL, 'sql')}
-                      className="px-3 py-1.5 rounded-md bg-gray-900 hover:bg-black text-white font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-                    >
-                      {copiedItem === 'sql' ? (
-                        <Check className="w-3.5 h-3.5 text-emerald-400" />
-                      ) : (
-                        <Copy className="w-3.5 h-3.5" />
-                      )}
-                      <span>{copiedItem === 'sql' ? 'CMS SQL Copied!' : 'Copy CMS SQL'}</span>
-                    </button>
-                    <a
-                      href={SUPABASE_SQL_EDITOR_URL}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="px-3 py-1.5 rounded-md border border-gray-300 bg-white hover:bg-gray-50 text-gray-900 font-semibold inline-flex items-center gap-1.5"
-                    >
-                      <ExternalLink className="w-3.5 h-3.5" />
-                      <span>Open Supabase SQL Editor</span>
-                    </a>
-                    <button
-                      type="button"
-                      disabled={checkingSupabase}
-                      onClick={() => void handleRecheckSupabase()}
-                      className="px-3 py-1.5 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
-                    >
-                      <RefreshCw
-                        className={`w-3.5 h-3.5 ${checkingSupabase ? 'animate-spin' : ''}`}
-                      />
-                      <span>{checkingSupabase ? 'Checking...' : 'Verify Database'}</span>
-                    </button>
-                  </div>
-                </div>
-              )}
-            </div>
-          )}
-
           {cloudSyncNotice && (
             <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs sm:text-sm text-emerald-900 font-medium flex items-center justify-between gap-3">
-              <span>{cloudSyncNotice}</span>
+              <div className="flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                <span>{cloudSyncNotice}</span>
+              </div>
               <button
                 type="button"
                 onClick={() => setCloudSyncNotice('')}
@@ -1395,6 +1254,167 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
           {children}
         </main>
       </div>
+
+      {/* Clean Cloud Sync Setup / Status Modal */}
+      {syncModalOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-[2px] flex items-center justify-center p-4"
+          onClick={() => setSyncModalOpen(false)}
+        >
+          <div
+            className="bg-white rounded-2xl border border-gray-200 shadow-2xl max-w-xl w-full p-5 sm:p-6 space-y-4 max-h-[90vh] overflow-y-auto"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3 border-b border-gray-100 pb-3">
+              <div>
+                <h2 className="text-base sm:text-lg font-bold text-gray-900 flex items-center gap-2">
+                  <Database className="w-4 h-4 text-[#d01d21]" />
+                  <span>Permanent Cloud Storage &amp; Sync</span>
+                </h2>
+                <p className="text-xs text-gray-600 mt-0.5">
+                  Keep all blog posts, images, categories, and SEO settings saved permanently across server restarts.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSyncModalOpen(false)}
+                className="p-1 rounded-md text-gray-500 hover:text-gray-900 hover:bg-gray-100 cursor-pointer"
+                aria-label="Close modal"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {cloudSyncError && (
+              <div className="rounded-lg bg-red-50 border border-red-200 p-3 text-xs text-[#b91c1c] font-medium space-y-2">
+                <p>{cloudSyncError}</p>
+                {unauthorizedHost && (
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => void copyHelperText(unauthorizedHost, 'domain')}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded bg-white border border-red-200 text-[#991b1b] font-semibold hover:bg-red-100 cursor-pointer"
+                    >
+                      {copiedItem === 'domain' ? (
+                        <Check className="w-3.5 h-3.5 text-emerald-600" />
+                      ) : (
+                        <Copy className="w-3.5 h-3.5" />
+                      )}
+                      <span>
+                        {copiedItem === 'domain' ? 'Copied!' : `Copy "${unauthorizedHost}"`}
+                      </span>
+                    </button>
+                    <a
+                      href={FIREBASE_AUTH_SETTINGS_URL}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded bg-white border border-red-200 text-[#991b1b] font-semibold hover:bg-red-100"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      <span>Add in Firebase Authorized Domains</span>
+                    </a>
+                    <a
+                      href={PREAUTHORIZED_ADMIN_URL}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded bg-white border border-gray-300 text-gray-800 font-semibold hover:bg-gray-50"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      <span>Open Pre-Authorized Admin URL</span>
+                    </a>
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="rounded-xl border border-gray-200 bg-gray-50 p-4 space-y-2.5 text-xs text-gray-800">
+              <div className="flex items-center justify-between gap-2">
+                <p className="font-bold text-gray-900">
+                  Option 1: Supabase Postgres CMS (Recommended for Email Login)
+                </p>
+                {supabaseCmsReady === true && (
+                  <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-semibold text-[11px]">
+                    Active
+                  </span>
+                )}
+              </div>
+              <ol className="list-decimal list-inside space-y-1 text-gray-700">
+                <li>Click <strong>Copy CMS SQL</strong> below.</li>
+                <li>Open <strong>Supabase SQL Editor</strong>, paste, and click <strong>Run</strong>.</li>
+                <li>Return here and click <strong>Verify Database</strong>.</li>
+              </ol>
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => void copyHelperText(SUPABASE_CMS_SQL, 'sql')}
+                  className="px-3 py-1.5 rounded-md bg-gray-900 hover:bg-black text-white font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  {copiedItem === 'sql' ? (
+                    <Check className="w-3.5 h-3.5 text-emerald-400" />
+                  ) : (
+                    <Copy className="w-3.5 h-3.5" />
+                  )}
+                  <span>{copiedItem === 'sql' ? 'CMS SQL Copied!' : 'Copy CMS SQL'}</span>
+                </button>
+                <a
+                  href={SUPABASE_SQL_EDITOR_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="px-3 py-1.5 rounded-md border border-gray-300 bg-white hover:bg-gray-50 text-gray-900 font-semibold inline-flex items-center gap-1.5"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  <span>Open Supabase SQL Editor</span>
+                </a>
+                <button
+                  type="button"
+                  disabled={checkingSupabase}
+                  onClick={() => void handleRecheckSupabase()}
+                  className="px-3 py-1.5 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${checkingSupabase ? 'animate-spin' : ''}`} />
+                  <span>{checkingSupabase ? 'Checking...' : 'Verify Database'}</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-gray-200 p-4 space-y-2.5 text-xs text-gray-800">
+              <div className="flex items-center justify-between gap-2">
+                <p className="font-bold text-gray-900">
+                  Option 2: Google Cloud Firestore Sync
+                </p>
+                {hasFirebaseAuth && (
+                  <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-semibold text-[11px]">
+                    Connected
+                  </span>
+                )}
+              </div>
+              <p className="text-gray-600">
+                Link your owner Google account ({currentHostname}) to sync articles with Cloud Firestore as well.
+              </p>
+              <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                <button
+                  type="button"
+                  disabled={submittingAuth}
+                  onClick={handleGoogleSignIn}
+                  className="px-3.5 py-2 rounded-lg bg-[#d01d21] hover:bg-[#b2171b] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                >
+                  <Cloud className="w-4 h-4" />
+                  <span>{submittingAuth ? 'Connecting...' : hasFirebaseAuth ? 'Re-sync Google Cloud' : 'Connect Google Cloud Sync'}</span>
+                </button>
+                {googlePopupBlocked && (
+                  <button
+                    type="button"
+                    onClick={handleGoogleRedirectSignIn}
+                    className="px-3 py-2 rounded-lg border border-gray-300 bg-white text-gray-800 text-xs font-semibold hover:bg-gray-50 cursor-pointer"
+                  >
+                    Try Redirect Sign-In
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

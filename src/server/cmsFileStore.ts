@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
+import { BLOG_ARTICLES_LIST } from '../data/landingPagesData.ts';
 import type {
   BlogAuthorItem,
   BlogCategoryItem,
@@ -12,6 +13,7 @@ import type {
 
 export interface ServerCmsStoreData {
   blogs: CmsBlogPost[];
+  deletedBlogIds: string[];
   categories: BlogCategoryItem[];
   authors: BlogAuthorItem[];
   media: MediaLibraryItem[];
@@ -36,6 +38,7 @@ let cachedCmsStore: ServerCmsStoreData | null = null;
 function emptyStore(): ServerCmsStoreData {
   return {
     blogs: [],
+    deletedBlogIds: [],
     categories: [],
     authors: [],
     media: [],
@@ -46,6 +49,7 @@ function emptyStore(): ServerCmsStoreData {
 function cloneStore(store: ServerCmsStoreData): ServerCmsStoreData {
   return {
     blogs: [...store.blogs],
+    deletedBlogIds: [...store.deletedBlogIds],
     categories: [...store.categories],
     authors: [...store.authors],
     media: [...store.media],
@@ -68,6 +72,9 @@ export function readCmsStore(): ServerCmsStoreData {
     const parsed = JSON.parse(raw) as Partial<ServerCmsStoreData>;
     const normalized: ServerCmsStoreData = {
       blogs: Array.isArray(parsed.blogs) ? parsed.blogs : [],
+      deletedBlogIds: Array.isArray(parsed.deletedBlogIds)
+        ? parsed.deletedBlogIds.map((id) => String(id).trim()).filter(Boolean)
+        : [],
       categories: Array.isArray(parsed.categories) ? parsed.categories : [],
       authors: Array.isArray(parsed.authors) ? parsed.authors : [],
       media: Array.isArray(parsed.media) ? parsed.media : [],
@@ -87,6 +94,25 @@ export function writeCmsStore(next: ServerCmsStoreData): void {
   fs.writeFileSync(tmpFile, JSON.stringify(snapshot, null, 2), 'utf8');
   fs.renameSync(tmpFile, CMS_STORE_FILE);
   cachedCmsStore = snapshot;
+}
+
+export function getHiddenBlogIds(
+  store: ServerCmsStoreData,
+  extraNonPublishedIds: string[] = []
+): string[] {
+  const hidden = new Set<string>(store.deletedBlogIds);
+  const defaultIds = new Set(BLOG_ARTICLES_LIST.map((b) => b.id));
+  for (const b of store.blogs) {
+    if (defaultIds.has(b.id) && b.status !== 'published') {
+      hidden.add(b.id);
+    }
+  }
+  for (const id of extraNonPublishedIds) {
+    if (id && defaultIds.has(id)) {
+      hidden.add(id);
+    }
+  }
+  return Array.from(hidden);
 }
 
 export function slugifyServerCms(input: string, maxLength = 90): string {
@@ -436,6 +462,7 @@ export function upsertServerBlog(
   };
 
   store.blogs = [saved, ...store.blogs.filter((b) => b.id !== cleanSlug)];
+  store.deletedBlogIds = store.deletedBlogIds.filter((delId) => delId !== cleanSlug);
   writeCmsStore(store);
   return saved;
 }
@@ -459,6 +486,9 @@ export function updateServerBlogStatus(
       updatedAt: nowIso,
     };
     store.blogs[idx] = updated;
+    store.deletedBlogIds = store.deletedBlogIds.filter(
+      (delId) => delId !== existing.id && delId !== existing.slug && delId !== id
+    );
     writeCmsStore(store);
     return updated;
   }
@@ -470,8 +500,12 @@ export function updateServerBlogStatus(
 }
 
 export function deleteServerBlog(id: string): void {
+  const cleanId = String(id || '').trim();
   const store = readCmsStore();
-  store.blogs = store.blogs.filter((b) => b.id !== id && b.slug !== id);
+  store.blogs = store.blogs.filter((b) => b.id !== cleanId && b.slug !== cleanId);
+  if (cleanId && !store.deletedBlogIds.includes(cleanId)) {
+    store.deletedBlogIds = [cleanId, ...store.deletedBlogIds].slice(0, 200);
+  }
   writeCmsStore(store);
 }
 

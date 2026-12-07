@@ -440,7 +440,7 @@ export default function App() {
       unsubAllBlogs();
       unsubMedia();
     };
-  }, [isAdmin, hasFirebaseAuth]);
+  }, [isAdmin, hasFirebaseAuth, hasSupabaseAuth]);
 
   useEffect(() => {
     const handleClickOutside = (e: MouseEvent) => {
