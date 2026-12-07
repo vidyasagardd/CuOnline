@@ -71,6 +71,7 @@ export const BlogsPage: React.FC<BlogsPageProps> = ({
   const [page, setPage] = useState(1);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [openFaqIdx, setOpenFaqIdx] = useState<number | null>(0);
+  const [failedImages, setFailedImages] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
     setSelectedCategorySlug(initialCategorySlug || 'ALL');
@@ -417,18 +418,24 @@ export const BlogsPage: React.FC<BlogsPageProps> = ({
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
               {/* Main Article Column */}
               <div className="lg:col-span-8 bg-white rounded-xl border border-gray-200 p-6 sm:p-8 lg:p-10 shadow-sm space-y-7">
-                {activeArticle.featuredImage && (
-                  <img
-                    src={activeArticle.featuredImage}
-                    alt={activeArticle.featuredImageAlt || activeArticle.title}
-                    title={activeArticle.featuredImageTitle || activeArticle.title}
-                    fetchPriority="high"
-                    decoding="async"
-                    className="w-full max-h-[420px] object-cover rounded-xl border border-gray-200"
-                  />
+                {activeArticle.featuredImage && !failedImages[activeArticle.id] && (
+                  <div className="w-full aspect-video rounded-xl overflow-hidden border border-gray-200 bg-gray-50">
+                    <img
+                      src={activeArticle.featuredImage}
+                      alt={activeArticle.featuredImageAlt || activeArticle.title}
+                      title={activeArticle.featuredImageTitle || activeArticle.title}
+                      fetchPriority="high"
+                      decoding="async"
+                      referrerPolicy="no-referrer"
+                      onError={() =>
+                        setFailedImages((prev) => ({ ...prev, [activeArticle.id]: true }))
+                      }
+                      className="w-full h-full object-contain"
+                    />
+                  </div>
                 )}
 
-                <p className="text-base sm:text-lg font-medium text-gray-800 leading-relaxed border-l-4 border-[#d01d21] pl-4">
+                <p className="text-base sm:text-lg font-medium text-gray-800 leading-relaxed rounded-xl border border-gray-200 bg-gray-50/70 p-4 sm:p-5">
                   {activeArticle.excerpt}
                 </p>
 
@@ -757,29 +764,28 @@ export const BlogsPage: React.FC<BlogsPageProps> = ({
     );
   }
 
-  // Listing / Category Archive View (filteredArticles computed above early returns)
-
-  const showSpotlight =
-    selectedCategorySlug === 'ALL' && !selectedTag && !searchQuery.trim() && page === 1;
-  const spotlightArticle = showSpotlight ? filteredArticles[0] : null;
-  const remaining = showSpotlight ? filteredArticles.slice(1) : filteredArticles;
-  const totalPages = Math.max(1, Math.ceil(remaining.length / CARDS_PER_PAGE));
+  // Listing / Category Archive View (uniform 3-column editorial card layout)
+  const totalPages = Math.max(1, Math.ceil(filteredArticles.length / CARDS_PER_PAGE));
   const safePage = Math.min(page, totalPages);
-  const gridArticles = remaining.slice(
+  const gridArticles = filteredArticles.slice(
     (safePage - 1) * CARDS_PER_PAGE,
     safePage * CARDS_PER_PAGE
   );
 
+  const markImageFailed = (articleId: string) => {
+    setFailedImages((prev) => (prev[articleId] ? prev : { ...prev, [articleId]: true }));
+  };
+
   return (
     <div className="bg-white">
-      {/* Editorial Blog Header */}
-      <section className="bg-gradient-to-br from-[#1f1f24] via-[#2b2b2b] to-[#4a1215] text-white py-12 lg:py-16">
+      {/* Compact Editorial Blog Header */}
+      <section className="border-b border-gray-200 bg-gray-50/60 py-6 lg:py-8">
         <div className="container">
-          <div className="flex flex-wrap items-center justify-between gap-4 mb-6">
+          <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
             <button
               type="button"
               onClick={onBackHome}
-              className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-medium text-white/80 hover:text-white cursor-pointer transition-colors"
+              className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-medium text-gray-600 hover:text-gray-950 cursor-pointer transition-colors"
             >
               <ArrowLeft className="w-4 h-4" />
               <span>Back to Home</span>
@@ -788,89 +794,27 @@ export const BlogsPage: React.FC<BlogsPageProps> = ({
             <button
               type="button"
               onClick={() => onOpenAdmin(null)}
-              className="inline-flex items-center gap-2 rounded-md border border-white/25 bg-white/10 hover:bg-white/20 px-4 py-2 text-xs sm:text-sm font-semibold text-white cursor-pointer transition-colors"
+              className="inline-flex items-center gap-2 rounded-lg border border-gray-300 bg-white hover:border-[#d01d21] hover:text-[#d01d21] px-3.5 py-2 text-xs sm:text-sm font-semibold text-gray-800 cursor-pointer transition-colors"
             >
-              <PenSquare className="w-4 h-4 text-[#ff8b8e]" />
+              <PenSquare className="w-4 h-4 text-[#d01d21]" />
               <span>{isAdmin ? 'Open Admin CMS' : 'CMS Login'}</span>
             </button>
           </div>
 
-          <div className="max-w-3xl space-y-4">
-            <p className="text-xs uppercase tracking-[0.16em] font-semibold text-[#ff8b8e]">
-              {settings.universityName} · Official Editorial
-            </p>
-            <h1 className="text-3xl sm:text-4xl lg:text-[42px] font-bold leading-tight">
-              CU Online Blogs &amp; Career Insights
-            </h1>
-            <p className="text-sm sm:text-base text-gray-200 leading-relaxed">
-              Practical guides on UGC-entitled online degrees, interview preparation, salary
-              benchmarks, finance certifications, and Academic Bank of Credits (ABC) policies.
-            </p>
-
-            {/* Search Bar */}
-            <div className="pt-2 max-w-xl">
-              <div className="relative">
-                <Search className="w-4 h-4 text-gray-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                <input
-                  type="text"
-                  value={searchQuery}
-                  onChange={(e) => {
-                    setSearchQuery(e.target.value);
-                    setPage(1);
-                  }}
-                  placeholder="Search articles by topic, career, or degree (e.g. MBA, BCA, DigiLocker)..."
-                  className="w-full h-11 rounded-md bg-white text-gray-900 pl-10 pr-4 text-sm placeholder:text-gray-500 focus:outline-none focus:ring-2 focus:ring-[#d01d21]"
-                />
-              </div>
+          <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
+            <div className="max-w-3xl space-y-1.5">
+              <p className="text-xs font-semibold text-[#d01d21]">
+                {settings.universityName} · Official Editorial
+              </p>
+              <h1 className="text-2xl sm:text-3xl lg:text-4xl font-bold text-gray-950 tracking-tight text-balance">
+                CU Online Blogs &amp; Career Insights
+              </h1>
+              <p className="text-xs sm:text-sm text-gray-600 leading-relaxed max-w-2xl">
+                Practical guides on UGC-entitled online degrees, interview preparation, salary
+                benchmarks, finance certifications, and Academic Bank of Credits (ABC) policies.
+              </p>
             </div>
-          </div>
-        </div>
-      </section>
-
-      {/* Main Content */}
-      <section className="py-10 lg:py-14 bg-gray-50">
-        <div className="container">
-          {/* Category Filter Tabs */}
-          <div className="flex flex-wrap items-center justify-between gap-4 mb-8">
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  setSelectedTag('');
-                  setSelectedCategorySlug('ALL');
-                  onNavigateBlog(null, null);
-                }}
-                className={`px-4 py-2 rounded-md text-xs sm:text-sm font-semibold border transition-colors cursor-pointer ${
-                  selectedCategorySlug === 'ALL'
-                    ? 'bg-[#d01d21] text-white border-[#d01d21] shadow-sm'
-                    : 'bg-white text-gray-700 border-gray-200 hover:border-[#d01d21]/50 hover:text-[#d01d21]'
-                }`}
-              >
-                All Articles
-              </button>
-              {categories.map((cat) => {
-                const active = selectedCategorySlug === cat.slug;
-                return (
-                  <button
-                    key={cat.id}
-                    type="button"
-                    onClick={() => {
-                      setSelectedTag('');
-                      setSelectedCategorySlug(cat.slug);
-                      onNavigateBlog(null, cat.slug);
-                    }}
-                    className={`px-4 py-2 rounded-md text-xs sm:text-sm font-semibold border transition-colors cursor-pointer ${
-                      active
-                        ? 'bg-[#d01d21] text-white border-[#d01d21] shadow-sm'
-                        : 'bg-white text-gray-700 border-gray-200 hover:border-[#d01d21]/50 hover:text-[#d01d21]'
-                    }`}
-                  >
-                    {cat.name}
-                  </button>
-                );
-              })}
-            </div>
-            <p className="text-xs font-semibold text-gray-500">
+            <p className="text-xs font-semibold text-gray-500 tabular-nums whitespace-nowrap shrink-0">
               {loadingBlogs
                 ? 'Syncing live articles...'
                 : `${filteredArticles.length} ${
@@ -887,122 +831,72 @@ export const BlogsPage: React.FC<BlogsPageProps> = ({
               )}
             </p>
           </div>
+        </div>
+      </section>
 
-          {/* Featured Editorial Spotlight */}
-          {spotlightArticle && (
-            <div className="mb-8 rounded-xl border border-gray-200 bg-white overflow-hidden shadow-sm grid grid-cols-1 lg:grid-cols-12">
-              {spotlightArticle.featuredImage ? (
-                <div className="lg:col-span-5 bg-gray-900 relative flex flex-col justify-between min-h-[260px]">
-                  <img
-                    src={spotlightArticle.featuredImage}
-                    alt={spotlightArticle.featuredImageAlt || spotlightArticle.title}
-                    decoding="async"
-                    className="w-full h-full object-cover min-h-[260px]"
-                  />
-                  <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/85 via-black/45 to-transparent p-5 text-white">
-                    <div className="flex flex-wrap items-center gap-3 text-xs text-white/95">
-                      <span className="inline-flex items-center gap-1.5 font-semibold uppercase tracking-wider bg-[#d01d21] px-2.5 py-1 rounded">
-                        <BookOpen className="w-3.5 h-3.5" />
-                        Featured Guide
-                      </span>
-                      <span className="inline-flex items-center gap-1">
-                        <Calendar className="w-3.5 h-3.5" />
-                        {spotlightArticle.date}
-                      </span>
-                      <span className="inline-flex items-center gap-1">
-                        <Clock className="w-3.5 h-3.5" />
-                        {spotlightArticle.readTime}
-                      </span>
-                    </div>
-                  </div>
-                </div>
-              ) : (
-                <div className="lg:col-span-5 bg-gradient-to-br from-[#d01d21] to-[#8a1114] text-white p-7 sm:p-9 flex flex-col justify-between">
-                  <div>
-                    <span className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider bg-white/15 px-3 py-1 rounded">
-                      <BookOpen className="w-3.5 h-3.5" />
-                      Featured Guide
-                    </span>
-                    <h2 className="text-xl sm:text-2xl font-bold mt-4 leading-snug">
-                      {spotlightArticle.title}
-                    </h2>
-                  </div>
-                  <div className="pt-6 flex items-center gap-4 text-xs text-white/90">
-                    <span className="inline-flex items-center gap-1">
-                      <Calendar className="w-3.5 h-3.5" />
-                      {spotlightArticle.date}
-                    </span>
-                    <span className="inline-flex items-center gap-1">
-                      <Clock className="w-3.5 h-3.5" />
-                      {spotlightArticle.readTime}
-                    </span>
-                  </div>
-                </div>
-              )}
-
-              <div className="lg:col-span-7 p-7 sm:p-9 flex flex-col justify-between">
-                <div>
-                  <p className="text-xs font-bold uppercase tracking-wider text-[#d01d21] mb-2">
-                    {spotlightArticle.category}
-                  </p>
-                  {spotlightArticle.featuredImage && (
-                    <h2 className="text-xl sm:text-2xl font-bold text-gray-900 mb-3 leading-snug">
-                      {spotlightArticle.title}
-                    </h2>
-                  )}
-                  <p className="text-sm sm:text-base text-gray-700 leading-relaxed mb-5">
-                    {spotlightArticle.excerpt}
-                  </p>
-                  {spotlightArticle.keyTakeaways.length > 0 && (
-                    <ul className="space-y-2 mb-6">
-                      {spotlightArticle.keyTakeaways.map((tip, idx) => (
-                        <li
-                          key={idx}
-                          className="flex items-start gap-2 text-xs sm:text-sm text-gray-600"
-                        >
-                          <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
-                          <span>{tip}</span>
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                </div>
-
-                <div className="flex flex-wrap items-center gap-3">
+      {/* Main Content */}
+      <section className="py-8 lg:py-10 bg-white">
+        <div className="container">
+          {/* Unified Horizontal Filter & Search Bar */}
+          <div className="rounded-2xl border border-gray-200 bg-white shadow-sm p-3 mb-8 flex flex-col xl:flex-row xl:items-center justify-between gap-3">
+            <div className="flex items-center gap-2 overflow-x-auto pb-1 xl:pb-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedTag('');
+                  setSelectedCategorySlug('ALL');
+                  onNavigateBlog(null, null);
+                }}
+                className={`px-4 py-2 rounded-full text-xs sm:text-sm font-semibold border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                  selectedCategorySlug === 'ALL'
+                    ? 'bg-gray-950 text-white border-gray-950'
+                    : 'bg-white text-gray-700 border-gray-200 hover:border-gray-400 hover:text-gray-950'
+                }`}
+              >
+                All Topics ({publicBlogs.length})
+              </button>
+              {categories.map((cat) => {
+                const active = selectedCategorySlug === cat.slug;
+                return (
                   <button
+                    key={cat.id}
                     type="button"
                     onClick={() => {
-                      onNavigateBlog(spotlightArticle.slug, null);
-                      window.scrollTo({ top: 0, behavior: 'smooth' });
+                      setSelectedTag('');
+                      setSelectedCategorySlug(cat.slug);
+                      onNavigateBlog(null, cat.slug);
                     }}
-                    className="btn-primary px-6 py-2.5 rounded-md text-sm font-semibold inline-flex items-center gap-1.5"
+                    className={`px-4 py-2 rounded-full text-xs sm:text-sm font-medium border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                      active
+                        ? 'bg-gray-950 text-white border-gray-950 font-semibold'
+                        : 'bg-white text-gray-700 border-gray-200 hover:border-gray-400 hover:text-gray-950'
+                    }`}
                   >
-                    <span>Read Full Article</span>
-                    <ArrowRight className="w-4 h-4" />
+                    {cat.name}
                   </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onApply(spotlightArticle.courseCode, {
-                        sourceType: 'blog',
-                        sourcePage: `/blogs/${spotlightArticle.slug}`,
-                        sourceBlogTitle: spotlightArticle.title,
-                        sourceBlogSlug: spotlightArticle.slug,
-                        formName: 'Blog Spotlight Apply Now CTA',
-                      })
-                    }
-                    className="px-5 py-2.5 rounded-md border border-gray-300 text-sm font-semibold text-gray-800 hover:bg-gray-50 cursor-pointer transition-colors"
-                  >
-                    Explore {spotlightArticle.recommendedProgram}
-                  </button>
-                </div>
-              </div>
+                );
+              })}
             </div>
-          )}
 
-          {/* Articles Grid */}
+            <div className="relative w-full xl:w-72 shrink-0">
+              <Search className="w-4 h-4 text-gray-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="search"
+                value={searchQuery}
+                onChange={(e) => {
+                  setSearchQuery(e.target.value);
+                  setPage(1);
+                }}
+                placeholder="Search articles..."
+                aria-label="Search blog articles"
+                className="w-full h-10 rounded-full border border-gray-200 bg-gray-50 focus:bg-white text-gray-900 pl-10 pr-4 text-sm placeholder:text-gray-500 focus:outline-none focus:border-[#d01d21]"
+              />
+            </div>
+          </div>
+
+          {/* 3-Column Editorial Articles Grid (Full 16:9 Uncropped Banners) */}
           {gridArticles.length === 0 ? (
-            <div className="rounded-xl border border-gray-200 bg-white p-10 text-center">
+            <div className="rounded-xl border border-gray-200 bg-gray-50 p-10 text-center">
               <p className="text-base font-semibold text-gray-900">No matching articles found</p>
               <p className="text-sm text-gray-600 mt-1">
                 Try clearing your search or choosing another category tab.
@@ -1021,79 +915,119 @@ export const BlogsPage: React.FC<BlogsPageProps> = ({
               </button>
             </div>
           ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-              {gridArticles.map((article) => (
-                <article
-                  key={article.id}
-                  className="flex flex-col justify-between rounded-xl border border-gray-200 bg-white overflow-hidden shadow-sm hover:shadow-md hover:border-[#d01d21]/30 transition-all"
-                >
-                  <div>
-                    {article.featuredImage && (
-                      <img
-                        src={article.featuredImage}
-                        alt={article.featuredImageAlt || article.title}
-                        loading="lazy"
-                        decoding="async"
-                        className="w-full h-44 object-cover bg-gray-100"
-                      />
-                    )}
-                    <div className="p-6 pb-4">
-                      <div className="flex items-center justify-between gap-2 text-xs mb-3">
-                        <span className="font-bold text-[#d01d21] uppercase tracking-wide">
-                          {article.category}
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-7">
+              {gridArticles.map((article, idx) => {
+                const hasValidImage =
+                  Boolean(article.featuredImage) && !failedImages[article.id];
+                const openArticle = () => {
+                  onNavigateBlog(article.slug, null);
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                };
+
+                return (
+                  <article
+                    key={article.id}
+                    className="group flex flex-col justify-between bg-white"
+                  >
+                    <div>
+                      <button
+                        type="button"
+                        onClick={openArticle}
+                        className="block w-full aspect-video rounded-xl overflow-hidden border border-gray-200 bg-gray-50 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#d01d21]"
+                        aria-label={`Read ${article.title}`}
+                      >
+                        {hasValidImage ? (
+                          <img
+                            src={article.featuredImage}
+                            alt={article.featuredImageAlt || article.title}
+                            loading={idx < 3 ? 'eager' : 'lazy'}
+                            fetchPriority={idx === 0 ? 'high' : 'auto'}
+                            decoding="async"
+                            referrerPolicy="no-referrer"
+                            onError={() => markImageFailed(article.id)}
+                            className="w-full h-full object-contain bg-white transition-transform duration-200 group-hover:scale-[1.02]"
+                          />
+                        ) : (
+                          <div className="w-full h-full bg-gradient-to-br from-[#1f2430] via-[#2b2b2b] to-[#7f1d1d] p-5 flex flex-col justify-between text-left text-white">
+                            <span className="text-xs font-semibold text-[#ff9da0]">
+                              {article.category}
+                            </span>
+                            <div>
+                              <p className="text-sm sm:text-base font-bold leading-snug line-clamp-2 text-white">
+                                {article.title}
+                              </p>
+                              <p className="text-[11px] text-white/75 mt-1.5 inline-flex items-center gap-1">
+                                <BookOpen className="w-3.5 h-3.5 shrink-0" />
+                                <span>{article.recommendedProgram}</span>
+                              </p>
+                            </div>
+                          </div>
+                        )}
+                      </button>
+
+                      {/* Clean Unboxed Metadata Row */}
+                      <div className="mt-3.5 mb-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-gray-500">
+                        <span className="font-semibold text-[#d01d21]">{article.category}</span>
+                        <span aria-hidden="true">·</span>
+                        <span className="inline-flex items-center gap-1 tabular-nums">
+                          <Calendar className="w-3.5 h-3.5 text-gray-400" />
+                          {article.date}
                         </span>
-                        <span className="text-gray-500 inline-flex items-center gap-1">
-                          <Clock className="w-3.5 h-3.5" />
+                        <span aria-hidden="true">·</span>
+                        <span className="inline-flex items-center gap-1 tabular-nums">
+                          <Clock className="w-3.5 h-3.5 text-gray-400" />
                           {article.readTime}
                         </span>
                       </div>
 
-                      <h3 className="text-base sm:text-lg font-bold text-gray-900 leading-snug mb-2.5">
-                        {article.title}
-                      </h3>
+                      <h2 className="text-lg sm:text-[19px] font-bold text-gray-950 leading-snug mb-2">
+                        <button
+                          type="button"
+                          onClick={openArticle}
+                          className="text-left hover:text-[#d01d21] transition-colors cursor-pointer"
+                        >
+                          {article.title}
+                        </button>
+                      </h2>
 
-                      <p className="text-xs sm:text-sm text-gray-600 leading-relaxed line-clamp-3">
+                      <p className="text-sm text-gray-600 leading-relaxed line-clamp-3">
                         {article.excerpt}
                       </p>
                     </div>
-                  </div>
 
-                  <div className="px-6 pb-6 pt-3 border-t border-gray-100 flex items-center justify-between gap-3">
-                    <span className="text-xs text-gray-500 inline-flex items-center gap-1">
-                      <Calendar className="w-3.5 h-3.5" />
-                      {article.date}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onNavigateBlog(article.slug, null);
-                        window.scrollTo({ top: 0, behavior: 'smooth' });
-                      }}
-                      className="text-xs sm:text-sm font-bold text-[#d01d21] hover:underline inline-flex items-center gap-1 cursor-pointer"
-                    >
-                      <span>Read Article</span>
-                      <ArrowRight className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                </article>
-              ))}
+                    <div className="mt-4 pt-3 border-t border-gray-100 flex items-center justify-between gap-3">
+                      <span className="text-xs text-gray-500 truncate max-w-[65%]">
+                        {article.recommendedProgram}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={openArticle}
+                        className="text-xs sm:text-sm font-semibold text-[#d01d21] hover:underline inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
+                      >
+                        <span>Read Article</span>
+                        <ArrowRight className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </article>
+                );
+              })}
             </div>
           )}
 
           {totalPages > 1 && (
-            <div className="mt-8 flex items-center justify-center gap-2 text-xs">
+            <div className="mt-10 flex items-center justify-center gap-2 text-xs">
               <button
                 type="button"
                 disabled={safePage <= 1}
                 onClick={() => {
                   setPage((p) => Math.max(1, p - 1));
-                  window.scrollTo({ top: 200, behavior: 'smooth' });
+                  window.scrollTo({ top: 120, behavior: 'smooth' });
                 }}
                 className="px-4 py-2 rounded-md border border-gray-300 bg-white font-semibold disabled:opacity-50 cursor-pointer"
               >
                 Previous
               </button>
-              <span className="px-3 font-semibold text-gray-600">
+              <span className="px-3 font-semibold text-gray-600 tabular-nums">
                 Page {safePage} of {totalPages}
               </span>
               <button
@@ -1101,7 +1035,7 @@ export const BlogsPage: React.FC<BlogsPageProps> = ({
                 disabled={safePage >= totalPages}
                 onClick={() => {
                   setPage((p) => Math.min(totalPages, p + 1));
-                  window.scrollTo({ top: 200, behavior: 'smooth' });
+                  window.scrollTo({ top: 120, behavior: 'smooth' });
                 }}
                 className="px-4 py-2 rounded-md border border-gray-300 bg-white font-semibold disabled:opacity-50 cursor-pointer"
               >
