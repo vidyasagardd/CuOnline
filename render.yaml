@@ -2,6 +2,8 @@ services:
   - type: web
     name: CuOnline
     runtime: node
+    # NOTE: Render 'free' tier sleeps after 15 minutes of inactivity (causing 30-60s cold starts).
+    # Upgrade to 'starter' (always-on, $7/mo) in Render Dashboard to eliminate cold starts completely.
     plan: free
     buildCommand: bun install --frozen-lockfile && bun run build
     startCommand: bun run start
@@ -11,6 +13,8 @@ services:
         value: production
       - key: NODE_VERSION
         value: 22.22.0
+      - key: NODE_OPTIONS
+        value: --max-old-space-size=448
       - key: VITE_SUPABASE_URL
         value: https://alczjjbvtiepelkttarr.supabase.co
       - key: SUPABASE_URL

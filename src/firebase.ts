@@ -148,4 +148,16 @@ async function testConnection(): Promise<void> {
   }
 }
 
-void testConnection();
+if (typeof window !== 'undefined') {
+  const scheduleCheck = () => {
+    void testConnection();
+  };
+  const winWithIdle = window as Window & {
+    requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+  };
+  if (typeof winWithIdle.requestIdleCallback === 'function') {
+    winWithIdle.requestIdleCallback(scheduleCheck, { timeout: 3000 });
+  } else {
+    window.setTimeout(scheduleCheck, 2200);
+  }
+}

@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import compression from 'compression';
 import express from 'express';
 import type { NextFunction, Request, Response } from 'express';
 import { getApps, initializeApp as initializeAdminApp } from 'firebase-admin/app';
@@ -107,9 +108,22 @@ function isPrimaryAdminEmailServer(email?: string | null): boolean {
 }
 
 const authRateBuckets = new Map<string, number[]>();
+let lastRatePruneAt = Date.now();
 
 function checkAuthRateLimit(key: string, maxAttempts: number, windowMs: number): boolean {
   const now = Date.now();
+  // Prune expired buckets periodically to prevent unbounded memory growth on long-running servers
+  if (now - lastRatePruneAt > 5 * 60_000 || authRateBuckets.size > 2000) {
+    lastRatePruneAt = now;
+    for (const [bucketKey, timestamps] of authRateBuckets.entries()) {
+      const active = timestamps.filter((ts) => now - ts < 15 * 60_000);
+      if (active.length === 0) {
+        authRateBuckets.delete(bucketKey);
+      } else {
+        authRateBuckets.set(bucketKey, active);
+      }
+    }
+  }
   const recent = (authRateBuckets.get(key) || []).filter((ts) => now - ts < windowMs);
   if (recent.length >= maxAttempts) {
     authRateBuckets.set(key, recent);
@@ -118,6 +132,31 @@ function checkAuthRateLimit(key: string, maxAttempts: number, windowMs: number):
   recent.push(now);
   authRateBuckets.set(key, recent);
   return true;
+}
+
+function isAllowedAdminOrigin(req: Request): boolean {
+  const origin = req.headers.origin;
+  if (!origin) return true; // Non-browser / same-origin requests without Origin header rely on Bearer JWT
+  try {
+    const parsed = new URL(origin);
+    const hostHeader = (req.get('host') || '').split(':')[0].toLowerCase();
+    const originHost = parsed.hostname.toLowerCase();
+    if (originHost === hostHeader) return true;
+    if (originHost === 'localhost' || originHost === '127.0.0.1') return true;
+    if (originHost.endsWith('.onrender.com') || originHost === 'chandigarhadmission.online' || originHost === 'www.chandigarhadmission.online') {
+      return parsed.protocol === 'https:';
+    }
+    if (originHost.endsWith('.aistudio.google.com') || originHost.endsWith('.googleusercontent.com')) {
+      return parsed.protocol === 'https:';
+    }
+    const appUrl = (process.env.APP_URL || process.env.RENDER_EXTERNAL_URL || '').trim();
+    if (appUrl && /^https?:\/\//i.test(appUrl) && new URL(appUrl).origin === parsed.origin) {
+      return true;
+    }
+  } catch {
+    return false;
+  }
+  return false;
 }
 
 interface FirebaseConfigFile {
@@ -186,7 +225,24 @@ function getFirestoreString(
   return typeof val === 'string' ? val : undefined;
 }
 
+const SEO_BLOGS_CACHE_TTL_MS = 45_000;
+const PUBLIC_CMS_CACHE_TTL_MS = 30_000;
+let seoBlogsCache: { expiresAt: number; data: SeoBlogDoc[] } | null = null;
+let publicCmsCache: { expiresAt: number; data: Record<string, unknown> } | null = null;
+
+function invalidatePublicCmsCaches(): void {
+  seoBlogsCache = null;
+  publicCmsCache = null;
+}
+
 async function fetchPublicBlogsForSeo(): Promise<SeoBlogDoc[]> {
+  if (seoBlogsCache && Date.now() < seoBlogsCache.expiresAt) {
+    return seoBlogsCache.data;
+  }
+  const cacheAndReturn = (list: SeoBlogDoc[]): SeoBlogDoc[] => {
+    seoBlogsCache = { expiresAt: Date.now() + SEO_BLOGS_CACHE_TTL_MS, data: list };
+    return list;
+  };
   const defaults: SeoBlogDoc[] = BLOG_ARTICLES_LIST.map((b) => ({
     id: b.id,
     slug: b.id,
@@ -289,7 +345,7 @@ async function fetchPublicBlogsForSeo(): Promise<SeoBlogDoc[]> {
     return Array.from(mergedMap.values());
   };
 
-  if (!firebaseCfg) return mergeWithServerAndDefaults([]);
+  if (!firebaseCfg) return cacheAndReturn(mergeWithServerAndDefaults([]));
 
   try {
     const controller = new AbortController();
@@ -319,7 +375,7 @@ async function fetchPublicBlogsForSeo(): Promise<SeoBlogDoc[]> {
     });
     clearTimeout(timeoutId);
 
-    if (!res.ok) return mergeWithServerAndDefaults([]);
+    if (!res.ok) return cacheAndReturn(mergeWithServerAndDefaults([]));
     const rows = (await res.json()) as Array<{
       document?: {
         name: string;
@@ -377,9 +433,9 @@ async function fetchPublicBlogsForSeo(): Promise<SeoBlogDoc[]> {
       });
     }
 
-    return mergeWithServerAndDefaults(firestoreBlogs);
+    return cacheAndReturn(mergeWithServerAndDefaults(firestoreBlogs));
   } catch {
-    return mergeWithServerAndDefaults([]);
+    return cacheAndReturn(mergeWithServerAndDefaults([]));
   }
 }
 
@@ -917,12 +973,53 @@ async function injectSeoMeta(
 
 async function startServer(): Promise<void> {
   const app = express();
+  const isProduction = process.env.NODE_ENV === 'production' || process.env.RENDER === 'true';
   app.disable('x-powered-by');
   app.set('trust proxy', true);
+
+  // Enable gzip/deflate compression for HTML, JSON, CSS, JS, and XML responses
+  app.use(compression({ threshold: 1024 }));
+
+  // Force HTTPS on public custom domains behind reverse proxy (exempt health probes & localhost)
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    const isHealthProbe =
+      req.path === '/api/health' || req.path === '/healthz' || req.path === '/api/health/deep';
+    if (isProduction && !isHealthProbe) {
+      const forwardedProto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+      const host = (req.get('host') || '').toLowerCase();
+      const isLocal = host.startsWith('localhost') || host.startsWith('127.0.0.1');
+      if (forwardedProto === 'http' && host && !isLocal) {
+        res.redirect(301, `https://${host}${req.originalUrl}`);
+        return;
+      }
+    }
+    next();
+  });
+
+  // Comprehensive Security Headers
   app.use((req: Request, res: Response, next: NextFunction) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
-    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=()');
+    res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
+    if (isProduction) {
+      res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    }
+    const csp = [
+      "default-src 'self'",
+      "script-src 'self' 'unsafe-inline' https://apis.google.com https://www.gstatic.com https://www.googletagmanager.com",
+      "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+      "font-src 'self' data: https://fonts.gstatic.com",
+      "img-src 'self' data: blob: https:",
+      "connect-src 'self' https://*.supabase.co wss://*.supabase.co https://*.googleapis.com https://*.firebaseio.com https://*.firebaseapp.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firestore.googleapis.com https://www.google-analytics.com",
+      "frame-src 'self' https://*.firebaseapp.com https://accounts.google.com",
+      "frame-ancestors 'self' https://aistudio.google.com https://*.googleusercontent.com",
+      "object-src 'none'",
+      "base-uri 'self'",
+      "form-action 'self' https://wa.me",
+    ].join('; ');
+    res.setHeader('Content-Security-Policy', csp);
+
     if (
       req.path === '/admin' ||
       req.path.startsWith('/admin/') ||
@@ -931,6 +1028,20 @@ async function startServer(): Promise<void> {
       res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
       res.setHeader('Pragma', 'no-cache');
       res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+    }
+    next();
+  });
+
+  // Origin check + global rate limiter on sensitive Admin API mutations
+  app.use('/api/admin', (req: Request, res: Response, next: NextFunction) => {
+    const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
+    if (!checkAuthRateLimit(`admin-api:${clientIp}`, 120, 60_000)) {
+      res.status(429).json({ error: 'Too many admin API requests. Please wait a minute and retry.' });
+      return;
+    }
+    if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method) && !isAllowedAdminOrigin(req)) {
+      res.status(403).json({ error: 'Forbidden: Cross-origin write rejected.' });
+      return;
     }
     next();
   });
@@ -1001,6 +1112,7 @@ async function startServer(): Promise<void> {
           'media',
           readCmsStore().media.filter((m) => !m.url.startsWith('/cms-uploads/'))
         );
+        invalidatePublicCmsCaches();
         res.status(200).json({ item: durableItem, supabasePersisted });
       } catch (err) {
         res.status(400).json({
@@ -1012,12 +1124,88 @@ async function startServer(): Promise<void> {
 
   app.use(express.json({ limit: '512kb' }));
 
+  // Lightweight health check for Render startup & uptime monitors
   app.get(['/api/health', '/healthz'], (_req: Request, res: Response) => {
-    res.status(200).json({ ok: true });
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(200).json({
+      ok: true,
+      status: 'healthy',
+      uptimeSeconds: Math.round(process.uptime()),
+      timestamp: new Date().toISOString(),
+    });
   });
 
-  // Public CMS read endpoint (strictly published blogs + categories + authors + settings)
-  app.get('/api/cms/public', async (_req: Request, res: Response) => {
+  // Safe deep health check for daily automated monitoring (zero secrets or stack traces exposed)
+  app.get('/api/health/deep', async (_req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const startedAt = Date.now();
+    let cmsStoreOk = false;
+    let publishedBlogsCount = 0;
+    try {
+      const store = readCmsStore();
+      cmsStoreOk = true;
+      publishedBlogsCount = store.blogs.filter((b) => b.status === 'published').length;
+    } catch {
+      cmsStoreOk = false;
+    }
+
+    let supabaseReachable = false;
+    let leadsReady = false;
+    let cmsTablesReady = false;
+    let supabaseLatencyMs = 0;
+    const sbStart = Date.now();
+    try {
+      const sbClient = getServerSupabaseClient() || getPublicSupabaseClient();
+      const [leadsRes, metaRes] = await Promise.all([
+        sbClient.from('leads').select('id', { count: 'exact', head: true }),
+        sbClient.from('cms_meta').select('key').limit(1),
+      ]);
+      const validPostgrestCodes = new Set(['PGRST116', 'PGRST205', '42501', '42P01']);
+      const leadsResponded =
+        !leadsRes.error || validPostgrestCodes.has(String(leadsRes.error.code || ''));
+      const metaResponded =
+        !metaRes.error || validPostgrestCodes.has(String(metaRes.error.code || ''));
+      leadsReady = !leadsRes.error || leadsRes.error.code === '42501';
+      cmsTablesReady = !metaRes.error || metaRes.error.code === 'PGRST116';
+      supabaseReachable = Boolean(leadsResponded || metaResponded);
+    } catch {
+      supabaseReachable = false;
+    } finally {
+      supabaseLatencyMs = Date.now() - sbStart;
+    }
+
+    const healthy = cmsStoreOk && supabaseReachable;
+    res.status(healthy ? 200 : 503).json({
+      ok: healthy,
+      status: healthy ? 'healthy' : 'degraded',
+      uptimeSeconds: Math.round(process.uptime()),
+      totalLatencyMs: Date.now() - startedAt,
+      checks: {
+        cmsStoreOk,
+        publishedBlogsCount,
+        firebaseConfigured: Boolean(firebaseCfg),
+        supabaseReachable,
+        leadsReady,
+        cmsTablesReady,
+        supabaseLatencyMs,
+        serviceRoleConfigured: Boolean(getServerSupabaseClient()),
+      },
+      timestamp: new Date().toISOString(),
+    });
+  });
+
+  // Public CMS read endpoint with 30s in-memory cache + rate limit
+  app.get('/api/cms/public', async (req: Request, res: Response) => {
+    const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
+    if (!checkAuthRateLimit(`cms-public:${clientIp}`, 120, 60_000)) {
+      res.status(429).json({ error: 'Rate limit exceeded. Please retry shortly.' });
+      return;
+    }
+    if (publicCmsCache && Date.now() < publicCmsCache.expiresAt) {
+      res.setHeader('Cache-Control', 'public, max-age=15, stale-while-revalidate=60');
+      res.status(200).json(publicCmsCache.data);
+      return;
+    }
     const store = readCmsStore();
     const supa = await readSupabasePublicCms();
 
@@ -1042,13 +1230,16 @@ async function startServer(): Promise<void> {
     for (const a of store.authors) authMap.set(a.id, a);
     for (const a of supa.authors) authMap.set(a.id, a);
 
-    res.status(200).json({
+    const payload = {
       blogs: Array.from(blogMap.values()),
       categories: Array.from(catMap.values()),
       authors: Array.from(authMap.values()),
       settings: supa.settings || store.settings,
       supabaseCmsReady: supa.tableReady,
-    });
+    };
+    publicCmsCache = { expiresAt: Date.now() + PUBLIC_CMS_CACHE_TTL_MS, data: payload };
+    res.setHeader('Cache-Control', 'public, max-age=15, stale-while-revalidate=60');
+    res.status(200).json(payload);
   });
 
   // Admin CMS endpoints (supports both Supabase Auth JWT & Firebase ID Token via verifyAdminRequest)
@@ -1096,6 +1287,7 @@ async function startServer(): Promise<void> {
     try {
       const saved = upsertServerBlog(req.body || {}, adminUser.uid);
       const supabasePersisted = await syncBlogToSupabase(adminUser, saved);
+      invalidatePublicCmsCaches();
       res.status(200).json({ blog: saved, supabasePersisted });
     } catch (err) {
       res.status(400).json({
@@ -1122,6 +1314,7 @@ async function startServer(): Promise<void> {
         return;
       }
       const supabasePersisted = await syncBlogToSupabase(adminUser, updated);
+      invalidatePublicCmsCaches();
       res.status(200).json({ blog: updated, supabasePersisted });
     } catch (err) {
       res.status(400).json({
@@ -1139,6 +1332,7 @@ async function startServer(): Promise<void> {
     const targetId = String(req.params.id || '');
     deleteServerBlog(targetId);
     const supabasePersisted = await deleteBlogFromSupabase(adminUser, targetId);
+    invalidatePublicCmsCaches();
     res.status(200).json({ ok: true, supabasePersisted });
   });
 
@@ -1160,6 +1354,7 @@ async function startServer(): Promise<void> {
         'categories',
         readCmsStore().categories
       );
+      invalidatePublicCmsCaches();
       res.status(200).json({ category, supabasePersisted });
     } catch (err) {
       res.status(400).json({
@@ -1180,6 +1375,7 @@ async function startServer(): Promise<void> {
       'categories',
       readCmsStore().categories
     );
+    invalidatePublicCmsCaches();
     res.status(200).json({ ok: true, supabasePersisted });
   });
 
@@ -1203,6 +1399,7 @@ async function startServer(): Promise<void> {
         'authors',
         readCmsStore().authors
       );
+      invalidatePublicCmsCaches();
       res.status(200).json({ author, supabasePersisted });
     } catch (err) {
       res.status(400).json({
@@ -1223,6 +1420,7 @@ async function startServer(): Promise<void> {
       'authors',
       readCmsStore().authors
     );
+    invalidatePublicCmsCaches();
     res.status(200).json({ ok: true, supabasePersisted });
   });
 
@@ -1244,6 +1442,7 @@ async function startServer(): Promise<void> {
         'media',
         readCmsStore().media.filter((m) => !m.url.startsWith('/cms-uploads/'))
       );
+      invalidatePublicCmsCaches();
       res.status(200).json({ item, supabasePersisted });
     } catch (err) {
       res.status(400).json({
@@ -1264,6 +1463,7 @@ async function startServer(): Promise<void> {
       'media',
       readCmsStore().media.filter((m) => !m.url.startsWith('/cms-uploads/'))
     );
+    invalidatePublicCmsCaches();
     res.status(200).json({ ok: true, supabasePersisted });
   });
 
@@ -1276,6 +1476,7 @@ async function startServer(): Promise<void> {
     try {
       const settings = saveServerCmsSettings(req.body || {});
       const supabasePersisted = await syncMetaToSupabase(adminUser, 'settings', settings);
+      invalidatePublicCmsCaches();
       res.status(200).json({ settings, supabasePersisted });
     } catch (err) {
       res.status(400).json({
@@ -1888,34 +2089,41 @@ async function startServer(): Promise<void> {
     const baseUrl = getBaseUrl(req);
     const blogs = await fetchPublicBlogsForSeo();
     const catSlugs = Array.from(new Set(blogs.map((b) => b.categorySlug).filter(Boolean)));
-    const urls = [
-      { loc: `${baseUrl}/`, priority: '1.0' },
+    const todayIso = new Date().toISOString().split('T')[0];
+    const urls: Array<{ loc: string; priority: string; lastmod?: string }> = [
+      { loc: `${baseUrl}/`, priority: '1.0', lastmod: todayIso },
       ...PROGRAM_LANDING_PAGES.map((p) => ({
         loc: `${baseUrl}/programs/${p.slug}`,
         priority: '0.9',
+        lastmod: todayIso,
       })),
-      { loc: `${baseUrl}/learners-stories`, priority: '0.8' },
-      { loc: `${baseUrl}/blogs`, priority: '0.9' },
+      { loc: `${baseUrl}/learners-stories`, priority: '0.8', lastmod: todayIso },
+      { loc: `${baseUrl}/blogs`, priority: '0.9', lastmod: todayIso },
       ...catSlugs.map((cat) => ({
         loc: `${baseUrl}/blogs/category/${cat}`,
         priority: '0.7',
+        lastmod: todayIso,
       })),
-      ...blogs.map((b) => ({
-        loc: `${baseUrl}/blogs/${b.slug}`,
-        priority: '0.8',
-      })),
+      ...blogs.map((b) => {
+        const rawMod = b.updatedAt || b.publishedAt;
+        const parsedMod = rawMod ? Date.parse(rawMod) : NaN;
+        return {
+          loc: `${baseUrl}/blogs/${b.slug}`,
+          priority: '0.8',
+          lastmod: Number.isNaN(parsedMod) ? todayIso : new Date(parsedMod).toISOString().split('T')[0],
+        };
+      }),
     ];
 
     const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls
       .map(
         (u) =>
-          `  <url>\n    <loc>${escapeXml(u.loc)}</loc>\n    <priority>${u.priority}</priority>\n  </url>`
+          `  <url>\n    <loc>${escapeXml(u.loc)}</loc>${u.lastmod ? `\n    <lastmod>${escapeXml(u.lastmod)}</lastmod>` : ''}\n    <priority>${u.priority}</priority>\n  </url>`
       )
       .join('\n')}\n</urlset>`;
+    res.setHeader('Cache-Control', 'public, max-age=300');
     res.type('application/xml').send(xml);
   });
-
-  const isProduction = process.env.NODE_ENV === 'production' || process.env.RENDER === 'true';
 
   if (!isProduction) {
     const { createServer: createViteServer } = await import('vite');
@@ -1940,7 +2148,7 @@ async function startServer(): Promise<void> {
           res.setHeader('X-Robots-Tag', rendered.robots);
         }
         res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
-        res.status(rendered.statusCode).set({ 'Content-Type': 'text/html' });
+        res.status(rendered.statusCode).set({ 'Content-Type': 'text/html; charset=utf-8' });
         if (req.method === 'HEAD') {
           res.end();
         } else {
@@ -1952,7 +2160,24 @@ async function startServer(): Promise<void> {
     });
   } else {
     const distDir = path.resolve(__dirname, 'dist');
-    app.use(express.static(distDir, { index: false }));
+    const distIndexHtml = fs.existsSync(path.join(distDir, 'index.html'))
+      ? fs.readFileSync(path.join(distDir, 'index.html'), 'utf8')
+      : '';
+    app.use(
+      express.static(distDir, {
+        index: false,
+        setHeaders: (res, filePath) => {
+          const normalized = filePath.replace(/\\/g, '/');
+          if (normalized.includes('/assets/') && /\-[A-Za-z0-9_-]{6,}\.(js|css|woff2?|png|webp|svg)$/i.test(normalized)) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          } else if (/\.(webp|png|jpe?g|gif|svg|ico|woff2?)$/i.test(normalized)) {
+            res.setHeader('Cache-Control', 'public, max-age=86400, stale-while-revalidate=604800');
+          } else {
+            res.setHeader('Cache-Control', 'public, max-age=300');
+          }
+        },
+      })
+    );
 
     app.use('*', async (req: Request, res: Response, next: NextFunction) => {
       if ((req.method !== 'GET' && req.method !== 'HEAD') || req.originalUrl.startsWith('/api/')) {
@@ -1960,15 +2185,14 @@ async function startServer(): Promise<void> {
         return;
       }
       try {
-        const indexPath = path.join(distDir, 'index.html');
-        const template = fs.readFileSync(indexPath, 'utf8');
+        const template = distIndexHtml || fs.readFileSync(path.join(distDir, 'index.html'), 'utf8');
         const pathname = (req.originalUrl || '/').split('?')[0];
         const rendered = await injectSeoMeta(template, req, pathname);
         if (rendered.robots.includes('noindex')) {
           res.setHeader('X-Robots-Tag', rendered.robots);
         }
         res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
-        res.status(rendered.statusCode).set({ 'Content-Type': 'text/html' });
+        res.status(rendered.statusCode).set({ 'Content-Type': 'text/html; charset=utf-8' });
         if (req.method === 'HEAD') {
           res.end();
         } else {
@@ -1979,6 +2203,18 @@ async function startServer(): Promise<void> {
       }
     });
   }
+
+  // Global safe error handler — never expose internal stack traces to visitors
+  app.use((err: unknown, req: Request, res: Response, _next: NextFunction) => {
+    const errMsg = err instanceof Error ? err.message : 'Unexpected server error';
+    console.error('[ServerError]', req.method, req.originalUrl, errMsg);
+    if (res.headersSent) return;
+    if (req.originalUrl.startsWith('/api/')) {
+      res.status(500).json({ error: 'Internal server error. Please try again later.' });
+      return;
+    }
+    res.status(500).type('text/plain').send('Service temporarily unavailable. Please refresh.');
+  });
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`Server listening on http://0.0.0.0:${PORT}`);

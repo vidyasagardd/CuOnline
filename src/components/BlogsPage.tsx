@@ -422,6 +422,8 @@ export const BlogsPage: React.FC<BlogsPageProps> = ({
                     src={activeArticle.featuredImage}
                     alt={activeArticle.featuredImageAlt || activeArticle.title}
                     title={activeArticle.featuredImageTitle || activeArticle.title}
+                    fetchPriority="high"
+                    decoding="async"
                     className="w-full max-h-[420px] object-cover rounded-xl border border-gray-200"
                   />
                 )}
@@ -894,6 +896,7 @@ export const BlogsPage: React.FC<BlogsPageProps> = ({
                   <img
                     src={spotlightArticle.featuredImage}
                     alt={spotlightArticle.featuredImageAlt || spotlightArticle.title}
+                    decoding="async"
                     className="w-full h-full object-cover min-h-[260px]"
                   />
                   <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/85 via-black/45 to-transparent p-5 text-white">
@@ -1029,6 +1032,8 @@ export const BlogsPage: React.FC<BlogsPageProps> = ({
                       <img
                         src={article.featuredImage}
                         alt={article.featuredImageAlt || article.title}
+                        loading="lazy"
+                        decoding="async"
                         className="w-full h-44 object-cover bg-gray-100"
                       />
                     )}

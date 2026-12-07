@@ -66,8 +66,25 @@ export function isSafeHttpOrRelativeUrl(url?: string, allowDataImage = false): b
   return false;
 }
 
+let domPurifyHookAttached = false;
+
 export function sanitizeBlogHtml(rawHtml: string): string {
   if (!rawHtml) return '';
+  if (!domPurifyHookAttached && typeof DOMPurify.addHook === 'function') {
+    DOMPurify.addHook('afterSanitizeAttributes', (node) => {
+      if (node.tagName === 'A' && node.getAttribute('target') === '_blank') {
+        node.setAttribute('rel', 'noopener noreferrer');
+      }
+      if (node.hasAttribute('style')) {
+        const st = node.getAttribute('style') || '';
+        if (/(?:expression|javascript:|vbscript:|url\s*\(|@import|behavior)/i.test(st)) {
+          node.removeAttribute('style');
+        }
+      }
+    });
+    domPurifyHookAttached = true;
+  }
+
   return DOMPurify.sanitize(rawHtml, {
     ALLOWED_TAGS: [
       'h2',
@@ -117,8 +134,32 @@ export function sanitizeBlogHtml(rawHtml: string): string {
     ALLOW_DATA_ATTR: true,
     ALLOWED_URI_REGEXP:
       /^(?:(?:https?|mailto|tel):|\/(?!\/)|#|data:image\/(?:png|jpeg|jpg|webp|gif);base64,)/i,
-    FORBID_TAGS: ['script', 'iframe', 'object', 'embed', 'form', 'input', 'textarea', 'select'],
-    FORBID_ATTR: ['onerror', 'onload', 'onclick', 'onmouseover', 'onfocus', 'formaction'],
+    FORBID_TAGS: [
+      'script',
+      'style',
+      'iframe',
+      'object',
+      'embed',
+      'svg',
+      'math',
+      'form',
+      'input',
+      'textarea',
+      'select',
+      'button',
+      'link',
+      'meta',
+      'base',
+    ],
+    FORBID_ATTR: [
+      'onerror',
+      'onload',
+      'onclick',
+      'onmouseover',
+      'onfocus',
+      'formaction',
+      'srcdoc',
+    ],
   });
 }
 

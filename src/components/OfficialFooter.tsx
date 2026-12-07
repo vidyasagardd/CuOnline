@@ -219,6 +219,10 @@ export const OfficialFooter: React.FC<OfficialFooterProps> = ({
                 <img
                   src="/cuol/1763121741663_Chandigarh University logo.webp"
                   alt="Chandigarh University Logo"
+                  loading="lazy"
+                  decoding="async"
+                  width={74}
+                  height={74}
                   className="h-[68px] sm:h-[74px] w-auto object-contain shrink-0"
                 />
                 <div className="flex flex-col justify-center">

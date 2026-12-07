@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
 import { onAuthStateChanged, type User as FirebaseUser } from 'firebase/auth';
 import type { User as SupabaseUser } from '@supabase/supabase-js';
 import {
@@ -55,27 +55,54 @@ import type {
   MediaLibraryItem,
 } from './types/cms';
 import { ApplyModal } from './components/ApplyModal';
-import { BlogsPage } from './components/BlogsPage';
 import { FloatingContactWidget } from './components/FloatingContactWidget';
-import { HeaderDetailModal } from './components/HeaderDetailModal';
 import { HomeOfficialSections } from './components/HomeOfficialSections';
-import { LearnersStoriesPage } from './components/LearnersStoriesPage';
 import { OfficialFooter } from './components/OfficialFooter';
-import { ProgramLandingPage } from './components/ProgramLandingPage';
 import {
   getProgramLandingByCourseCode,
   getProgramLandingBySlug,
 } from './data/programLandingData';
 import { syncDocumentSeoMeta } from './utils/seoScoring';
-import { AdminAuthors } from './components/admin/AdminAuthors';
-import { AdminBlogEditor } from './components/admin/AdminBlogEditor';
-import { AdminBlogsList } from './components/admin/AdminBlogsList';
-import { AdminCategories } from './components/admin/AdminCategories';
-import { AdminDashboard } from './components/admin/AdminDashboard';
-import { AdminLayout } from './components/admin/AdminLayout';
-import { AdminLeads } from './components/admin/AdminLeads';
-import { AdminMedia } from './components/admin/AdminMedia';
-import { AdminSettings } from './components/admin/AdminSettings';
+
+const BlogsPage = lazy(() =>
+  import('./components/BlogsPage').then((m) => ({ default: m.BlogsPage }))
+);
+const HeaderDetailModal = lazy(() =>
+  import('./components/HeaderDetailModal').then((m) => ({ default: m.HeaderDetailModal }))
+);
+const LearnersStoriesPage = lazy(() =>
+  import('./components/LearnersStoriesPage').then((m) => ({ default: m.LearnersStoriesPage }))
+);
+const ProgramLandingPage = lazy(() =>
+  import('./components/ProgramLandingPage').then((m) => ({ default: m.ProgramLandingPage }))
+);
+const AdminLayout = lazy(() =>
+  import('./components/admin/AdminLayout').then((m) => ({ default: m.AdminLayout }))
+);
+const AdminDashboard = lazy(() =>
+  import('./components/admin/AdminDashboard').then((m) => ({ default: m.AdminDashboard }))
+);
+const AdminBlogsList = lazy(() =>
+  import('./components/admin/AdminBlogsList').then((m) => ({ default: m.AdminBlogsList }))
+);
+const AdminBlogEditor = lazy(() =>
+  import('./components/admin/AdminBlogEditor').then((m) => ({ default: m.AdminBlogEditor }))
+);
+const AdminCategories = lazy(() =>
+  import('./components/admin/AdminCategories').then((m) => ({ default: m.AdminCategories }))
+);
+const AdminAuthors = lazy(() =>
+  import('./components/admin/AdminAuthors').then((m) => ({ default: m.AdminAuthors }))
+);
+const AdminMedia = lazy(() =>
+  import('./components/admin/AdminMedia').then((m) => ({ default: m.AdminMedia }))
+);
+const AdminLeads = lazy(() =>
+  import('./components/admin/AdminLeads').then((m) => ({ default: m.AdminLeads }))
+);
+const AdminSettings = lazy(() =>
+  import('./components/admin/AdminSettings').then((m) => ({ default: m.AdminSettings }))
+);
 
 type ProgramTab = 'ALL' | 'UG' | 'PG';
 type ActivePage = 'home' | 'stories' | 'blogs' | 'program' | 'admin' | 'not-found';
@@ -354,25 +381,45 @@ export default function App() {
     };
   }, []);
 
-  // Subscribe to public CMS collections
+  // Subscribe to public CMS collections immediately on /blogs or /admin, or after initial paint on marketing pages
   useEffect(() => {
-    const unsubBlogs = subscribePublicPublishedBlogs(
-      (items) => {
-        setPublicBlogs(items);
-        setLoadingBlogs(false);
-      },
-      () => setLoadingBlogs(false)
-    );
-    const unsubCats = subscribeCategories(setCategories);
-    const unsubAuthors = subscribeAuthors(setAuthors);
-    const unsubSettings = subscribeCmsSettings(setCmsSettings);
-    return () => {
-      unsubBlogs();
-      unsubCats();
-      unsubAuthors();
-      unsubSettings();
+    const needsImmediateCms = activePage === 'blogs' || activePage === 'admin';
+    let unsubBlogs: (() => void) | null = null;
+    let unsubCats: (() => void) | null = null;
+    let unsubAuthors: (() => void) | null = null;
+    let unsubSettings: (() => void) | null = null;
+    let timerId: number | null = null;
+    let cancelled = false;
+
+    const startSubscriptions = () => {
+      if (cancelled || unsubBlogs) return;
+      unsubBlogs = subscribePublicPublishedBlogs(
+        (items) => {
+          setPublicBlogs(items);
+          setLoadingBlogs(false);
+        },
+        () => setLoadingBlogs(false)
+      );
+      unsubCats = subscribeCategories(setCategories);
+      unsubAuthors = subscribeAuthors(setAuthors);
+      unsubSettings = subscribeCmsSettings(setCmsSettings);
     };
-  }, []);
+
+    if (needsImmediateCms) {
+      startSubscriptions();
+    } else {
+      timerId = window.setTimeout(startSubscriptions, 1800);
+    }
+
+    return () => {
+      cancelled = true;
+      if (timerId !== null) window.clearTimeout(timerId);
+      unsubBlogs?.();
+      unsubCats?.();
+      unsubAuthors?.();
+      unsubSettings?.();
+    };
+  }, [activePage]);
 
   // Subscribe to full admin CMS collections whenever owner is authenticated (Firebase or Supabase)
   useEffect(() => {
@@ -678,69 +725,79 @@ export default function App() {
       : null;
 
     return (
-      <AdminLayout
-        currentSection={adminSection}
-        headerTitle={
-          adminSection === 'blog-editor'
-            ? editingPost
-              ? 'Edit Blog'
-              : 'New Blog'
-            : undefined
+      <Suspense
+        fallback={
+          <div className="min-h-screen flex items-center justify-center bg-gray-50 text-sm text-gray-600 font-poppins">
+            Loading CMS workspace...
+          </div>
         }
-        onNavigateSection={navigateAdminSection}
-        onExitAdmin={() => navigateToPage('home')}
-        currentUserEmail={activeAdminEmail}
-        hasFirebaseAuth={hasFirebaseAuth}
-        hasSupabaseAuth={hasSupabaseAuth}
-        authReady={authReady}
-        isAdmin={isAdmin}
-        passwordRecoveryPending={passwordRecoveryPending}
-        onClearPasswordRecovery={() => {
-          setPasswordRecoveryPending(false);
-          if (typeof window !== 'undefined' && window.location.search.includes('setup=owner')) {
-            window.history.replaceState({}, '', '/admin/');
-          }
-        }}
       >
-        {adminSection === 'dashboard' && (
-          <AdminDashboard
-            blogs={adminBlogs}
-            categories={categories}
-            authors={authors}
-            onNavigateSection={navigateAdminSection}
-          />
-        )}
-        {adminSection === 'blogs' && (
-          <AdminBlogsList
-            blogs={adminBlogs}
-            categories={categories}
-            onNavigateSection={navigateAdminSection}
-            onPreviewArticle={(post) => navigateToPage('blogs', post.slug, null, post)}
-          />
-        )}
-        {adminSection === 'blog-editor' && (
-          <AdminBlogEditor
-            key={editingPost?.id || 'new-blog'}
-            existingPost={editingPost}
-            categories={categories}
-            authors={authors}
-            mediaItems={mediaItems}
-            onBack={() => navigateAdminSection('blogs')}
-            onSaved={(savedSlug, status) => {
-              if (status === 'published') {
-                navigateAdminSection('blogs');
-              } else {
-                navigateAdminSection('blog-editor', savedSlug);
-              }
-            }}
-          />
-        )}
-        {adminSection === 'categories' && <AdminCategories categories={categories} />}
-        {adminSection === 'authors' && <AdminAuthors authors={authors} />}
-        {adminSection === 'media' && <AdminMedia mediaItems={mediaItems} />}
-        {adminSection === 'leads' && <AdminLeads />}
-        {adminSection === 'settings' && <AdminSettings settings={cmsSettings} />}
-      </AdminLayout>
+        <AdminLayout
+          currentSection={adminSection}
+          headerTitle={
+            adminSection === 'blog-editor'
+              ? editingPost
+                ? 'Edit Blog'
+                : 'New Blog'
+              : undefined
+          }
+          onNavigateSection={navigateAdminSection}
+          onExitAdmin={() => navigateToPage('home')}
+          currentUserEmail={activeAdminEmail}
+          hasFirebaseAuth={hasFirebaseAuth}
+          hasSupabaseAuth={hasSupabaseAuth}
+          authReady={authReady}
+          isAdmin={isAdmin}
+          passwordRecoveryPending={passwordRecoveryPending}
+          onClearPasswordRecovery={() => {
+            setPasswordRecoveryPending(false);
+            if (typeof window !== 'undefined' && window.location.search.includes('setup=owner')) {
+              window.history.replaceState({}, '', '/admin/');
+            }
+          }}
+        >
+          <Suspense fallback={<div className="p-8 text-sm text-gray-500">Loading section...</div>}>
+            {adminSection === 'dashboard' && (
+              <AdminDashboard
+                blogs={adminBlogs}
+                categories={categories}
+                authors={authors}
+                onNavigateSection={navigateAdminSection}
+              />
+            )}
+            {adminSection === 'blogs' && (
+              <AdminBlogsList
+                blogs={adminBlogs}
+                categories={categories}
+                onNavigateSection={navigateAdminSection}
+                onPreviewArticle={(post) => navigateToPage('blogs', post.slug, null, post)}
+              />
+            )}
+            {adminSection === 'blog-editor' && (
+              <AdminBlogEditor
+                key={editingPost?.id || 'new-blog'}
+                existingPost={editingPost}
+                categories={categories}
+                authors={authors}
+                mediaItems={mediaItems}
+                onBack={() => navigateAdminSection('blogs')}
+                onSaved={(savedSlug, status) => {
+                  if (status === 'published') {
+                    navigateAdminSection('blogs');
+                  } else {
+                    navigateAdminSection('blog-editor', savedSlug);
+                  }
+                }}
+              />
+            )}
+            {adminSection === 'categories' && <AdminCategories categories={categories} />}
+            {adminSection === 'authors' && <AdminAuthors authors={authors} />}
+            {adminSection === 'media' && <AdminMedia mediaItems={mediaItems} />}
+            {adminSection === 'leads' && <AdminLeads />}
+            {adminSection === 'settings' && <AdminSettings settings={cmsSettings} />}
+          </Suspense>
+        </AdminLayout>
+      </Suspense>
     );
   }
 
@@ -1070,34 +1127,40 @@ export default function App() {
       </nav>
 
       {activePage === 'program' && activeProgram ? (
-        <ProgramLandingPage
-          program={activeProgram}
-          onBackHome={() => navigateToPage('home')}
-          onSelectProgram={(slug) => navigateToProgram(slug)}
-          onApply={(courseCode, sourceContext) => openApplyModal(courseCode, sourceContext)}
-        />
+        <Suspense fallback={<div className="min-h-[60vh] flex items-center justify-center text-sm text-gray-500">Loading program details...</div>}>
+          <ProgramLandingPage
+            program={activeProgram}
+            onBackHome={() => navigateToPage('home')}
+            onSelectProgram={(slug) => navigateToProgram(slug)}
+            onApply={(courseCode, sourceContext) => openApplyModal(courseCode, sourceContext)}
+          />
+        </Suspense>
       ) : activePage === 'stories' ? (
-        <LearnersStoriesPage
-          onBackHome={() => navigateToPage('home')}
-          onApply={(courseCode) => openApplyModal(courseCode)}
-        />
+        <Suspense fallback={<div className="min-h-[60vh] flex items-center justify-center text-sm text-gray-500">Loading learner stories...</div>}>
+          <LearnersStoriesPage
+            onBackHome={() => navigateToPage('home')}
+            onApply={(courseCode) => openApplyModal(courseCode)}
+          />
+        </Suspense>
       ) : activePage === 'blogs' ? (
-        <BlogsPage
-          blogs={publicBlogs}
-          categories={categories}
-          settings={cmsSettings}
-          loadingBlogs={loadingBlogs}
-          isAdmin={isAdmin}
-          previewPost={isAdmin ? adminPreviewPost : null}
-          initialArticleSlug={activeBlogSlug}
-          initialCategorySlug={activeBlogCategorySlug}
-          onBackHome={() => navigateToPage('home')}
-          onApply={(courseCode, sourceContext) => openApplyModal(courseCode, sourceContext)}
-          onNavigateBlog={(slug, catSlug) => navigateToPage('blogs', slug, catSlug || null)}
-          onOpenAdmin={(editId) =>
-            navigateAdminSection(editId ? 'blog-editor' : 'dashboard', editId || null)
-          }
-        />
+        <Suspense fallback={<div className="min-h-[60vh] flex items-center justify-center text-sm text-gray-500">Loading blogs...</div>}>
+          <BlogsPage
+            blogs={publicBlogs}
+            categories={categories}
+            settings={cmsSettings}
+            loadingBlogs={loadingBlogs}
+            isAdmin={isAdmin}
+            previewPost={isAdmin ? adminPreviewPost : null}
+            initialArticleSlug={activeBlogSlug}
+            initialCategorySlug={activeBlogCategorySlug}
+            onBackHome={() => navigateToPage('home')}
+            onApply={(courseCode, sourceContext) => openApplyModal(courseCode, sourceContext)}
+            onNavigateBlog={(slug, catSlug) => navigateToPage('blogs', slug, catSlug || null)}
+            onOpenAdmin={(editId) =>
+              navigateAdminSection(editId ? 'blog-editor' : 'dashboard', editId || null)
+            }
+          />
+        </Suspense>
       ) : activePage === 'not-found' ? (
         <section className="bg-gray-50 min-h-[70vh] flex items-center py-16">
           <div className="container max-w-2xl text-center">
@@ -1134,54 +1197,33 @@ export default function App() {
       ) : (
         <>
 
-      {/* Hero Banner */}
+      {/* Hero Banner — responsive single <picture> avoids double-downloading mobile + desktop images */}
       <section id="home" className="relative">
-        <div className="hidden md:block">
-          {desktopBanners.map((banner) => (
-            <div
-              key={banner.id}
-              onClick={() => openApplyModal()}
-              className="cursor-pointer"
-              role="button"
-              tabIndex={0}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' || e.key === ' ') openApplyModal();
-              }}
-              aria-label="Apply for Online Chandigarh University"
-            >
+        {desktopBanners[0] && mobileBanners[0] && (
+          <div
+            onClick={() => openApplyModal()}
+            className="cursor-pointer"
+            role="button"
+            tabIndex={0}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') openApplyModal();
+            }}
+            aria-label="Apply for Online Chandigarh University"
+          >
+            <picture>
+              <source media="(min-width: 768px)" srcSet={desktopBanners[0].image} />
               <img
-                src={banner.image}
+                src={mobileBanners[0].image}
                 alt="Online Chandigarh University Banner"
                 width={1920}
                 height={600}
+                fetchPriority="high"
+                decoding="async"
                 className="w-full h-auto object-cover"
               />
-            </div>
-          ))}
-        </div>
-        <div className="block md:hidden">
-          {mobileBanners.map((banner) => (
-            <div
-              key={banner.id}
-              onClick={() => openApplyModal()}
-              className="cursor-pointer"
-              role="button"
-              tabIndex={0}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' || e.key === ' ') openApplyModal();
-              }}
-              aria-label="Apply for Online Chandigarh University"
-            >
-              <img
-                src={banner.image}
-                alt="Online Chandigarh University Banner"
-                width={768}
-                height={768}
-                className="w-full h-auto object-cover"
-              />
-            </div>
-          ))}
-        </div>
+            </picture>
+          </div>
+        )}
       </section>
 
       {/* Ranking & Accreditation */}
@@ -1217,6 +1259,8 @@ export default function App() {
                       <img
                         src={item.image}
                         alt={item.title}
+                        loading="lazy"
+                        decoding="async"
                         width={70}
                         height={70}
                         className="w-full h-full object-contain"
@@ -1319,6 +1363,8 @@ export default function App() {
                             <img
                               src={program.courseImg}
                               alt={program.course}
+                              loading="lazy"
+                              decoding="async"
                               className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
                             />
                           </button>
@@ -1398,6 +1444,8 @@ export default function App() {
               <img
                 src={SAMPLE_CERTIFICATE_DATA.certificateImg}
                 alt="Sample Certificate"
+                loading="lazy"
+                decoding="async"
                 width={500}
                 height={360}
                 className="h-full w-full object-contain"
@@ -1622,13 +1670,17 @@ export default function App() {
       />
 
       {/* Level-2 Comprehensive Header Detail Modal */}
-      <HeaderDetailModal
-        item={selectedHeaderDetail}
-        onClose={() => setSelectedHeaderDetail(null)}
-        onSelectItem={(item) => setSelectedHeaderDetail(item)}
-        onApply={(courseCode) => openApplyModal(courseCode)}
-        onViewProgramPage={(slug) => navigateToProgram(slug)}
-      />
+      {selectedHeaderDetail && (
+        <Suspense fallback={null}>
+          <HeaderDetailModal
+            item={selectedHeaderDetail}
+            onClose={() => setSelectedHeaderDetail(null)}
+            onSelectItem={(item) => setSelectedHeaderDetail(item)}
+            onApply={(courseCode) => openApplyModal(courseCode)}
+            onViewProgramPage={(slug) => navigateToProgram(slug)}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

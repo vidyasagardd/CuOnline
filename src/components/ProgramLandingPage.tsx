@@ -313,6 +313,8 @@ export function ProgramLandingPage({
                       <img
                         src={acc.image}
                         alt={acc.title}
+                        loading="lazy"
+                        decoding="async"
                         referrerPolicy="no-referrer"
                         className="max-h-9 w-auto object-contain"
                       />
@@ -633,6 +635,8 @@ export function ProgramLandingPage({
                     <img
                       src={program.certificateImg}
                       alt={`Chandigarh University Online ${program.degreeTitleOnCertificate} Sample Degree Certificate`}
+                      loading="lazy"
+                      decoding="async"
                       referrerPolicy="no-referrer"
                       onError={() => setCertImgError(true)}
                       className="w-full h-auto object-contain transition-transform duration-200 group-hover:scale-[1.02]"
@@ -843,6 +847,8 @@ export function ProgramLandingPage({
                       <img
                         src={company.logo}
                         alt={company.name}
+                        loading="lazy"
+                        decoding="async"
                         referrerPolicy="no-referrer"
                         className="max-h-9 w-auto object-contain"
                       />

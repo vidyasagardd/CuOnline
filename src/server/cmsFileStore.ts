@@ -31,6 +31,8 @@ function ensureCmsDirs(): void {
   }
 }
 
+let cachedCmsStore: ServerCmsStoreData | null = null;
+
 function emptyStore(): ServerCmsStoreData {
   return {
     blogs: [],
@@ -41,21 +43,38 @@ function emptyStore(): ServerCmsStoreData {
   };
 }
 
+function cloneStore(store: ServerCmsStoreData): ServerCmsStoreData {
+  return {
+    blogs: [...store.blogs],
+    categories: [...store.categories],
+    authors: [...store.authors],
+    media: [...store.media],
+    settings: store.settings ? { ...store.settings } : null,
+  };
+}
+
 export function readCmsStore(): ServerCmsStoreData {
+  if (cachedCmsStore) {
+    return cloneStore(cachedCmsStore);
+  }
   try {
     ensureCmsDirs();
     if (!fs.existsSync(CMS_STORE_FILE)) {
-      return emptyStore();
+      const empty = emptyStore();
+      cachedCmsStore = empty;
+      return cloneStore(empty);
     }
     const raw = fs.readFileSync(CMS_STORE_FILE, 'utf8');
     const parsed = JSON.parse(raw) as Partial<ServerCmsStoreData>;
-    return {
+    const normalized: ServerCmsStoreData = {
       blogs: Array.isArray(parsed.blogs) ? parsed.blogs : [],
       categories: Array.isArray(parsed.categories) ? parsed.categories : [],
       authors: Array.isArray(parsed.authors) ? parsed.authors : [],
       media: Array.isArray(parsed.media) ? parsed.media : [],
       settings: parsed.settings && typeof parsed.settings === 'object' ? parsed.settings : null,
     };
+    cachedCmsStore = normalized;
+    return cloneStore(normalized);
   } catch {
     return emptyStore();
   }
@@ -63,9 +82,11 @@ export function readCmsStore(): ServerCmsStoreData {
 
 export function writeCmsStore(next: ServerCmsStoreData): void {
   ensureCmsDirs();
+  const snapshot = cloneStore(next);
   const tmpFile = `${CMS_STORE_FILE}.${process.pid}.tmp`;
-  fs.writeFileSync(tmpFile, JSON.stringify(next, null, 2), 'utf8');
+  fs.writeFileSync(tmpFile, JSON.stringify(snapshot, null, 2), 'utf8');
   fs.renameSync(tmpFile, CMS_STORE_FILE);
+  cachedCmsStore = snapshot;
 }
 
 export function slugifyServerCms(input: string, maxLength = 90): string {
@@ -89,15 +110,46 @@ export function stripHtmlTagsServer(html: string): string {
 
 export function sanitizeHtmlServer(rawHtml: string): string {
   if (!rawHtml) return '';
-  return rawHtml
-    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
-    .replace(/<iframe\b[^>]*>[\s\S]*?<\/iframe>/gi, '')
-    .replace(/<object\b[^>]*>[\s\S]*?<\/object>/gi, '')
-    .replace(/<embed\b[^>]*>/gi, '')
-    .replace(/<button\b[^>]*>[\s\S]*?<\/button>/gi, '')
-    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
-    .replace(/\bjavascript:/gi, '')
-    .slice(0, 120000);
+  let clean = rawHtml.slice(0, 120000);
+
+  // Iteratively strip executable / embedded / form container tags & contents
+  for (let i = 0; i < 3; i++) {
+    clean = clean
+      .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
+      .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '')
+      .replace(/<iframe\b[^>]*>[\s\S]*?<\/iframe>/gi, '')
+      .replace(/<object\b[^>]*>[\s\S]*?<\/object>/gi, '')
+      .replace(/<svg\b[^>]*>[\s\S]*?<\/svg>/gi, '')
+      .replace(/<math\b[^>]*>[\s\S]*?<\/math>/gi, '')
+      .replace(/<applet\b[^>]*>[\s\S]*?<\/applet>/gi, '')
+      .replace(/<form\b[^>]*>[\s\S]*?<\/form>/gi, '')
+      .replace(/<button\b[^>]*>[\s\S]*?<\/button>/gi, '')
+      .replace(/<\/?(?:script|style|iframe|object|embed|svg|math|applet|form|input|textarea|select|option|meta|link|base)\b[^>]*>/gi, '');
+  }
+
+  // Strip inline event handlers (on*=), srcdoc, formaction, and risky CSS properties
+  clean = clean
+    .replace(/\s+on[a-z0-9_-]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    .replace(/\s+(?:srcdoc|formaction)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    .replace(/\s+style\s*=\s*(?:"[^"]*(?:expression|javascript:|vbscript:|behavior|-moz-binding|@import)[^"]*"|'[^']*(?:expression|javascript:|vbscript:|behavior|-moz-binding|@import)[^']*')/gi, '');
+
+  // Enforce safe URI schemes on href / src / poster / xlink:href attributes
+  clean = clean.replace(
+    /\s(href|src|poster|xlink:href)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi,
+    (_m, attr: string, q1?: string, q2?: string, q3?: string) => {
+      const val = (q1 ?? q2 ?? q3 ?? '').trim();
+      const normalized = val.replace(/[\u0000-\u0020]+/g, '');
+      const isSafe =
+        /^(?:https?:|mailto:|tel:)/i.test(normalized) ||
+        (normalized.startsWith('/') && !normalized.startsWith('//')) ||
+        normalized.startsWith('#') ||
+        /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,[a-z0-9+/=]+$/i.test(normalized);
+      if (!isSafe) return ` ${attr}="#"`;
+      return ` ${attr}="${val.replace(/"/g, '&quot;')}"`;
+    }
+  );
+
+  return clean;
 }
 
 export function detectImageFormat(

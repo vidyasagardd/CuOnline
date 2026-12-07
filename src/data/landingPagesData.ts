@@ -198,7 +198,7 @@ export const BLOG_ARTICLES_LIST: BlogArticleItem[] = [
     metaTitle: 'Online CU Review 2027: Fees, Courses, Placements & Honest Verdict',
     metaDescription:
       'Complete Online CU Review 2027 covering Chandigarh University Online UGC-DEB approval, NAAC A+ accreditation, updated UG/PG fees, LMS experience, placements, pros & cons.',
-    featuredImage: '/assets/aistudio/CU_Online_Review_2027_Banner_4b564a60.png',
+    featuredImage: '/images/cu_online_review_2027_banner.webp',
     featuredImageAlt: 'Online CU Review 2027: Fees, Courses, Placements & Honest Verdict Banner',
     featuredImageTitle: 'Online CU Review 2027 — Fees, Courses, Placements & Honest Verdict',
     tags: [

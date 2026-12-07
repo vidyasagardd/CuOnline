@@ -287,6 +287,8 @@ export const HomeOfficialSections: React.FC<HomeOfficialSectionsProps> = ({
                       <img
                         src={card.bgPhoto}
                         alt={card.headline}
+                        loading="lazy"
+                        decoding="async"
                         referrerPolicy="no-referrer"
                         onError={() => markImgError(card.id)}
                         className="absolute inset-0 w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
@@ -311,6 +313,8 @@ export const HomeOfficialSections: React.FC<HomeOfficialSectionsProps> = ({
                         <img
                           src={card.logo}
                           alt={card.logoAlt}
+                          loading="lazy"
+                          decoding="async"
                           referrerPolicy="no-referrer"
                           className="h-10 w-auto object-contain"
                         />
@@ -334,6 +338,8 @@ export const HomeOfficialSections: React.FC<HomeOfficialSectionsProps> = ({
                         <img
                           src={card.logo}
                           alt={card.logoAlt}
+                          loading="lazy"
+                          decoding="async"
                           referrerPolicy="no-referrer"
                           className="h-16 max-w-[160px] object-contain"
                         />
@@ -385,6 +391,8 @@ export const HomeOfficialSections: React.FC<HomeOfficialSectionsProps> = ({
           <img
             src={GENERATED_CU_ASSETS.naacStudents}
             alt="Chandigarh University Online Empowered Learners"
+            loading="lazy"
+            decoding="async"
             referrerPolicy="no-referrer"
             onError={(e) => {
               e.currentTarget.style.opacity = '0';
@@ -455,6 +463,8 @@ export const HomeOfficialSections: React.FC<HomeOfficialSectionsProps> = ({
                             <img
                               src={story.thumbnail}
                               alt={story.title}
+                              loading="lazy"
+                              decoding="async"
                               referrerPolicy="no-referrer"
                               onError={() => markImgError(story.id)}
                               className="w-full h-full object-cover object-top group-hover:scale-105 transition-transform duration-300"
@@ -502,6 +512,8 @@ export const HomeOfficialSections: React.FC<HomeOfficialSectionsProps> = ({
                   <img
                     src={GENERATED_CU_ASSETS.campusArchitecture}
                     alt="Chandigarh University Campus Architecture"
+                    loading="lazy"
+                    decoding="async"
                     referrerPolicy="no-referrer"
                     onError={() => markImgError('campus-arch')}
                     className="w-full h-full object-cover object-center"
@@ -560,6 +572,8 @@ export const HomeOfficialSections: React.FC<HomeOfficialSectionsProps> = ({
             src={GENERATED_CU_ASSETS.lmsStudy}
             alt=""
             aria-hidden="true"
+            loading="lazy"
+            decoding="async"
             referrerPolicy="no-referrer"
             onError={() => markImgError('career-bg')}
             className="absolute inset-0 w-full h-full object-cover opacity-20"
@@ -579,6 +593,8 @@ export const HomeOfficialSections: React.FC<HomeOfficialSectionsProps> = ({
                   <img
                     src={GENERATED_CU_ASSETS.careerMentor}
                     alt="Career Services and Placements Support at Chandigarh University Online"
+                    loading="lazy"
+                    decoding="async"
                     referrerPolicy="no-referrer"
                     onError={() => markImgError('career-mentor')}
                     className="w-full h-full max-h-[470px] object-cover object-top"
@@ -655,6 +671,8 @@ export const HomeOfficialSections: React.FC<HomeOfficialSectionsProps> = ({
                   <img
                     src={company.logoImg}
                     alt={`${company.name} logo`}
+                    loading="lazy"
+                    decoding="async"
                     referrerPolicy="no-referrer"
                     onError={() => markImgError(`logo-${company.id}`)}
                     className="max-h-9 w-auto max-w-full object-contain"
@@ -698,6 +716,8 @@ export const HomeOfficialSections: React.FC<HomeOfficialSectionsProps> = ({
                     <img
                       src={pillar.image}
                       alt={pillar.title}
+                      loading="lazy"
+                      decoding="async"
                       referrerPolicy="no-referrer"
                       onError={() => markImgError(pillar.id)}
                       className="w-full h-full object-cover"
@@ -734,6 +754,8 @@ export const HomeOfficialSections: React.FC<HomeOfficialSectionsProps> = ({
             src={GENERATED_CU_ASSETS.campusArchitecture}
             alt=""
             aria-hidden="true"
+            loading="lazy"
+            decoding="async"
             referrerPolicy="no-referrer"
             onError={() => markImgError('support-bg')}
             className="absolute inset-0 w-full h-full object-cover opacity-[0.07]"
@@ -825,6 +847,8 @@ export const HomeOfficialSections: React.FC<HomeOfficialSectionsProps> = ({
                     <img
                       src="/cuol/1763121741663_cu-online.webp"
                       alt="CU Online"
+                      loading="lazy"
+                      decoding="async"
                       className="h-5 w-auto object-contain"
                     />
                     <button
@@ -865,6 +889,8 @@ export const HomeOfficialSections: React.FC<HomeOfficialSectionsProps> = ({
                     <img
                       src={GENERATED_CU_ASSETS.valueSmartphone}
                       alt="Chandigarh University Online Student with Smartphone"
+                      loading="lazy"
+                      decoding="async"
                       referrerPolicy="no-referrer"
                       onError={() => markImgError('value-smartphone')}
                       className="w-full h-full object-cover object-top"
@@ -904,6 +930,8 @@ export const HomeOfficialSections: React.FC<HomeOfficialSectionsProps> = ({
               src={GENERATED_CU_ASSETS.campusArchitecture}
               alt=""
               aria-hidden="true"
+              loading="lazy"
+              decoding="async"
               referrerPolicy="no-referrer"
               onError={() => markImgError('features-bg')}
               className="absolute inset-0 w-full h-full object-cover opacity-25"
@@ -923,6 +951,8 @@ export const HomeOfficialSections: React.FC<HomeOfficialSectionsProps> = ({
                     <img
                       src={GENERATED_CU_ASSETS.featuresStudent}
                       alt="Online Learning Excellence Student"
+                      loading="lazy"
+                      decoding="async"
                       referrerPolicy="no-referrer"
                       onError={() => markImgError('features-student')}
                       className="w-full h-[350px] object-cover object-top"
