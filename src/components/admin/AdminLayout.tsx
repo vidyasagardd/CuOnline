@@ -35,9 +35,12 @@ import {
   isPrimaryAdminEmail,
 } from '../../firebase';
 import {
+  getCloudBackendMode,
+  getPostgresTablesReady,
   getSupabaseCmsReady,
   recheckSupabaseCmsReady,
   subscribeSupabaseCmsReady,
+  syncAllCmsToServerCloud,
   syncLocalCmsToFirestore,
   syncLocalCmsToSupabase,
 } from '../../services/cmsService';
@@ -207,6 +210,12 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
 
   const currentHostname =
     typeof window !== 'undefined' ? window.location.hostname : 'chandigarhadmission.online';
+  const isCustomHostedDomain =
+    currentHostname !== 'localhost' &&
+    currentHostname !== '127.0.0.1' &&
+    !currentHostname.endsWith('.run.app') &&
+    !currentHostname.endsWith('.firebaseapp.com') &&
+    !currentHostname.endsWith('.web.app');
 
   useEffect(() => {
     return subscribeSupabaseCmsReady(setSupabaseCmsReady);
@@ -252,19 +261,42 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
     window.setTimeout(() => setCopiedItem((prev) => (prev === kind ? null : prev)), 2500);
   };
 
-  const handleRecheckSupabase = async () => {
+  const handleCloudServerSync = async () => {
     setCheckingSupabase(true);
     setCloudSyncError('');
+    setUnauthorizedHost('');
     try {
-      const ready = await recheckSupabaseCmsReady();
-      if (ready) {
+      const serverSync = await syncAllCmsToServerCloud();
+      let firestoreSynced = 0;
+      if (hasFirebaseAuth) {
+        const fsRes = await syncLocalCmsToFirestore();
+        firestoreSynced = fsRes.syncedBlogs;
+      }
+      if (serverSync.ok || hasFirebaseAuth) {
+        const backendLabel =
+          serverSync.cloudBackend === 'supabase-postgres'
+            ? 'Supabase Postgres'
+            : serverSync.cloudBackend === 'supabase-storage'
+              ? 'Supabase Cloud Storage'
+              : 'Cloud Firestore';
+        const count = Math.max(serverSync.totalBlogs, firestoreSynced);
         setCloudSyncNotice(
-          'Supabase Postgres CMS is connected! All blog posts, images, and settings now save permanently.'
+          `Cloud Synced! ${count} blog post(s), images, and SEO settings are saved permanently via ${backendLabel}.`
+        );
+        setSyncModalOpen(false);
+        return;
+      }
+
+      const fallbackReady = await recheckSupabaseCmsReady();
+      if (fallbackReady) {
+        setCloudSyncNotice(
+          'Cloud Synced! All blog posts, images, and settings now save permanently.'
         );
         setSyncModalOpen(false);
       } else {
         setCloudSyncError(
-          'Supabase CMS tables are not created yet. Click "Copy CMS SQL", paste it in Supabase SQL Editor, click Run, and then click "Verify Database".'
+          serverSync.error ||
+            'Cloud storage is not active yet. Enable Supabase SQL tables below OR configure SUPABASE_SERVICE_ROLE_KEY on the server.'
         );
       }
     } finally {
@@ -345,20 +377,25 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
     try {
       await signInWithPopup(auth, googleProvider);
       const synced = await syncLocalCmsToFirestore();
-      if (synced.syncedBlogs > 0) {
-        setCloudSyncNotice(
-          `Connected to Cloud Firestore & synced ${synced.syncedBlogs} saved blog post(s) permanently.`
-        );
-      }
+      setSyncModalOpen(false);
+      setCloudSyncNotice(
+        synced.syncedBlogs > 0
+          ? `Connected to Cloud Firestore & synced ${synced.syncedBlogs} saved blog post(s) permanently.`
+          : 'Connected to Google Cloud Firestore backup.'
+      );
     } catch (err) {
       const code = (err as { code?: string })?.code || '';
       const msg = err instanceof Error ? err.message : 'Google sign-in failed.';
       if (code === 'auth/unauthorized-domain' || msg.includes('auth/unauthorized-domain')) {
         const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
         setUnauthorizedHost(host);
-        const domainErr = `Domain "${host}" is not authorized in Firebase Authentication yet. Add "${host}" under Authorized domains OR enable Email-only Supabase CMS below.`;
-        setAuthError(domainErr);
-        setCloudSyncError(domainErr);
+        const loginDomainErr = `Domain "${host}" is not authorized in Firebase Authentication yet. Add "${host}" under Authorized domains OR sign in with Email & Password below.`;
+        setAuthError(loginDomainErr);
+        setCloudSyncError(
+          supabaseCmsReady === true
+            ? `Your blogs are already synced permanently via Supabase Cloud! Optional Google Sign-In on "${host}" just needs "${host}" added once in Firebase Authorized Domains.`
+            : loginDomainErr
+        );
       } else if (code === 'auth/popup-closed-by-user' || msg.includes('popup-closed-by-user')) {
         setAuthError('Google Sign-In popup was closed before completing sign-in.');
         setCloudSyncError('Google Sign-In popup was closed before completing.');
@@ -1286,14 +1323,20 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
             </div>
 
             {cloudSyncError && (
-              <div className="rounded-lg bg-red-50 border border-red-200 p-3 text-xs text-[#b91c1c] font-medium space-y-2">
+              <div
+                className={`rounded-lg p-3 text-xs font-medium space-y-2 border ${
+                  supabaseCmsReady === true && unauthorizedHost
+                    ? 'bg-amber-50 border-amber-200 text-amber-900'
+                    : 'bg-red-50 border-red-200 text-[#b91c1c]'
+                }`}
+              >
                 <p>{cloudSyncError}</p>
                 {unauthorizedHost && (
                   <div className="flex flex-wrap items-center gap-2 pt-1">
                     <button
                       type="button"
                       onClick={() => void copyHelperText(unauthorizedHost, 'domain')}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded bg-white border border-red-200 text-[#991b1b] font-semibold hover:bg-red-100 cursor-pointer"
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded bg-white border border-gray-300 text-gray-800 font-semibold hover:bg-gray-50 cursor-pointer"
                     >
                       {copiedItem === 'domain' ? (
                         <Check className="w-3.5 h-3.5 text-emerald-600" />
@@ -1308,7 +1351,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
                       href={FIREBASE_AUTH_SETTINGS_URL}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded bg-white border border-red-200 text-[#991b1b] font-semibold hover:bg-red-100"
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded bg-white border border-gray-300 text-gray-800 font-semibold hover:bg-gray-50"
                     >
                       <ExternalLink className="w-3.5 h-3.5" />
                       <span>Add in Firebase Authorized Domains</span>
@@ -1327,60 +1370,77 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
               </div>
             )}
 
-            <div className="rounded-xl border border-gray-200 bg-gray-50 p-4 space-y-2.5 text-xs text-gray-800">
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-4 space-y-3 text-xs text-gray-800">
               <div className="flex items-center justify-between gap-2">
-                <p className="font-bold text-gray-900">
-                  Option 1: Supabase Postgres CMS (Recommended for Email Login)
+                <p className="font-bold text-gray-900 text-sm">
+                  Cloud Server Sync (Works on {currentHostname})
                 </p>
                 {supabaseCmsReady === true && (
-                  <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-semibold text-[11px]">
-                    Active
+                  <span className="px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-semibold text-[11px]">
+                    {getCloudBackendMode() === 'supabase-postgres'
+                      ? 'Active · Postgres'
+                      : 'Active · Cloud Storage'}
                   </span>
                 )}
               </div>
-              <ol className="list-decimal list-inside space-y-1 text-gray-700">
-                <li>Click <strong>Copy CMS SQL</strong> below.</li>
-                <li>Open <strong>Supabase SQL Editor</strong>, paste, and click <strong>Run</strong>.</li>
-                <li>Return here and click <strong>Verify Database</strong>.</li>
-              </ol>
-              <div className="flex flex-wrap items-center gap-2 pt-1">
-                <button
-                  type="button"
-                  onClick={() => void copyHelperText(SUPABASE_CMS_SQL, 'sql')}
-                  className="px-3 py-1.5 rounded-md bg-gray-900 hover:bg-black text-white font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-                >
-                  {copiedItem === 'sql' ? (
-                    <Check className="w-3.5 h-3.5 text-emerald-400" />
-                  ) : (
-                    <Copy className="w-3.5 h-3.5" />
-                  )}
-                  <span>{copiedItem === 'sql' ? 'CMS SQL Copied!' : 'Copy CMS SQL'}</span>
-                </button>
-                <a
-                  href={SUPABASE_SQL_EDITOR_URL}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="px-3 py-1.5 rounded-md border border-gray-300 bg-white hover:bg-gray-50 text-gray-900 font-semibold inline-flex items-center gap-1.5"
-                >
-                  <ExternalLink className="w-3.5 h-3.5" />
-                  <span>Open Supabase SQL Editor</span>
-                </a>
+              <p className="text-gray-700 leading-relaxed">
+                Automatically saves all blog posts, uploaded images, categories, authors, and SEO settings permanently to Supabase Cloud using your Email &amp; Password login.
+              </p>
+              <div className="flex flex-wrap items-center gap-2 pt-0.5">
                 <button
                   type="button"
                   disabled={checkingSupabase}
-                  onClick={() => void handleRecheckSupabase()}
-                  className="px-3 py-1.5 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                  onClick={() => void handleCloudServerSync()}
+                  className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60 shadow-sm"
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${checkingSupabase ? 'animate-spin' : ''}`} />
-                  <span>{checkingSupabase ? 'Checking...' : 'Verify Database'}</span>
+                  <span>{checkingSupabase ? 'Syncing with Cloud...' : 'Sync Now with Cloud'}</span>
                 </button>
               </div>
+
+              {getPostgresTablesReady() !== true && (
+                <details className="pt-2 border-t border-emerald-200/70">
+                  <summary className="cursor-pointer font-semibold text-gray-700 hover:text-gray-900 select-none">
+                    Optional: Enable Supabase SQL Tables (for direct database queries)
+                  </summary>
+                  <div className="mt-2.5 space-y-2 text-gray-700">
+                    <ol className="list-decimal list-inside space-y-1">
+                      <li>Click <strong>Copy CMS SQL</strong> below.</li>
+                      <li>Open <strong>Supabase SQL Editor</strong>, paste, and click <strong>Run</strong>.</li>
+                      <li>Return here and click <strong>Sync Now with Cloud</strong>.</li>
+                    </ol>
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => void copyHelperText(SUPABASE_CMS_SQL, 'sql')}
+                        className="px-3 py-1.5 rounded-md bg-gray-900 hover:bg-black text-white font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        {copiedItem === 'sql' ? (
+                          <Check className="w-3.5 h-3.5 text-emerald-400" />
+                        ) : (
+                          <Copy className="w-3.5 h-3.5" />
+                        )}
+                        <span>{copiedItem === 'sql' ? 'CMS SQL Copied!' : 'Copy CMS SQL'}</span>
+                      </button>
+                      <a
+                        href={SUPABASE_SQL_EDITOR_URL}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="px-3 py-1.5 rounded-md border border-gray-300 bg-white hover:bg-gray-50 text-gray-900 font-semibold inline-flex items-center gap-1.5"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" />
+                        <span>Open Supabase SQL Editor</span>
+                      </a>
+                    </div>
+                  </div>
+                </details>
+              )}
             </div>
 
             <div className="rounded-xl border border-gray-200 p-4 space-y-2.5 text-xs text-gray-800">
               <div className="flex items-center justify-between gap-2">
                 <p className="font-bold text-gray-900">
-                  Option 2: Google Cloud Firestore Sync
+                  Optional: Google Cloud Firestore Backup
                 </p>
                 {hasFirebaseAuth && (
                   <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-semibold text-[11px]">
@@ -1389,17 +1449,28 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
                 )}
               </div>
               <p className="text-gray-600">
-                Link your owner Google account ({currentHostname}) to sync articles with Cloud Firestore as well.
+                Additionally mirror articles to Cloud Firestore using Google Sign-In.
+                {isCustomHostedDomain && !hasFirebaseAuth && (
+                  <span className="block mt-1 text-[11px] text-gray-500">
+                    Requires adding &ldquo;{currentHostname}&rdquo; in Firebase Authorized Domains (optional when Cloud Server Sync above is Active).
+                  </span>
+                )}
               </p>
               <div className="flex flex-wrap items-center gap-2 pt-0.5">
                 <button
                   type="button"
                   disabled={submittingAuth}
                   onClick={handleGoogleSignIn}
-                  className="px-3.5 py-2 rounded-lg bg-[#d01d21] hover:bg-[#b2171b] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                  className="px-3.5 py-2 rounded-lg border border-gray-300 bg-white hover:bg-gray-50 text-gray-900 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
                 >
-                  <Cloud className="w-4 h-4" />
-                  <span>{submittingAuth ? 'Connecting...' : hasFirebaseAuth ? 'Re-sync Google Cloud' : 'Connect Google Cloud Sync'}</span>
+                  <Cloud className="w-4 h-4 text-[#d01d21]" />
+                  <span>
+                    {submittingAuth
+                      ? 'Connecting...'
+                      : hasFirebaseAuth
+                        ? 'Re-sync Google Cloud'
+                        : 'Link Google Account (Optional)'}
+                  </span>
                 </button>
                 {googlePopupBlocked && (
                   <button

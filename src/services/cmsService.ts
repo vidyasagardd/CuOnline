@@ -150,9 +150,12 @@ export const DEFAULT_CMS_SETTINGS: CmsSettingsDoc = {
 
 const LOCAL_BACKUP_KEY = 'cu_cms_local_backup_v1';
 
+export type CloudBackendMode = 'supabase-postgres' | 'supabase-storage' | 'local' | null;
+
 interface ServerCmsCache {
   blogs: CmsBlogPost[];
   deletedBlogIds: string[];
+  deletedAtMap?: Record<string, string>;
   hiddenBlogIds: string[];
   categories: BlogCategoryItem[];
   authors: BlogAuthorItem[];
@@ -181,6 +184,7 @@ function writeLocalCmsBackup(next: ServerCmsCache): void {
     const payload = {
       blogs: next.blogs.slice(0, 80),
       deletedBlogIds: next.deletedBlogIds.slice(0, 200),
+      deletedAtMap: next.deletedAtMap || {},
       hiddenBlogIds: next.hiddenBlogIds.slice(0, 200),
       categories: next.categories.slice(0, 80),
       authors: next.authors.slice(0, 50),
@@ -200,6 +204,10 @@ const serverCmsCache: ServerCmsCache = {
   deletedBlogIds: Array.isArray(initialLocalBackup.deletedBlogIds)
     ? initialLocalBackup.deletedBlogIds
     : [],
+  deletedAtMap:
+    initialLocalBackup.deletedAtMap && typeof initialLocalBackup.deletedAtMap === 'object'
+      ? initialLocalBackup.deletedAtMap
+      : {},
   hiddenBlogIds: Array.isArray(initialLocalBackup.hiddenBlogIds)
     ? initialLocalBackup.hiddenBlogIds
     : [],
@@ -222,10 +230,20 @@ function getBlogVersionTimestamp(blog: Partial<CmsBlogPost>): number {
 
 const serverCmsListeners = new Set<() => void>();
 let supabaseCmsReadyState: boolean | null = null;
+let cloudBackendState: CloudBackendMode = null;
+let postgresTablesReadyState: boolean | null = null;
 const supabaseCmsReadyListeners = new Set<(ready: boolean | null) => void>();
 
 export function getSupabaseCmsReady(): boolean | null {
   return supabaseCmsReadyState;
+}
+
+export function getCloudBackendMode(): CloudBackendMode {
+  return cloudBackendState;
+}
+
+export function getPostgresTablesReady(): boolean | null {
+  return postgresTablesReadyState;
 }
 
 export function subscribeSupabaseCmsReady(
@@ -348,14 +366,31 @@ let publicHydratePromise: Promise<void> | null = null;
 async function hydratePublicServerCms(force = false): Promise<void> {
   if (!force && publicHydratePromise) return publicHydratePromise;
   publicHydratePromise = (async () => {
+    let serverConfirmedCloud = false;
     try {
       const res = await fetch('/api/cms/public');
       if (res.ok) {
         const data = (await res.json()) as Partial<ServerCmsCache> & {
           supabaseCmsReady?: boolean;
+          cloudSyncReady?: boolean;
+          postgresTablesReady?: boolean;
+          cloudBackend?: CloudBackendMode;
         };
-        if (typeof data.supabaseCmsReady === 'boolean') {
-          setSupabaseCmsReady(data.supabaseCmsReady);
+        if (typeof data.postgresTablesReady === 'boolean') {
+          postgresTablesReadyState = data.postgresTablesReady;
+        }
+        if (data.cloudBackend) {
+          cloudBackendState = data.cloudBackend;
+        }
+        const isCloudReady =
+          typeof data.cloudSyncReady === 'boolean'
+            ? data.cloudSyncReady
+            : typeof data.supabaseCmsReady === 'boolean'
+              ? data.supabaseCmsReady
+              : null;
+        if (typeof isCloudReady === 'boolean') {
+          serverConfirmedCloud = isCloudReady;
+          setSupabaseCmsReady(isCloudReady);
         }
         if (Array.isArray(data.hiddenBlogIds)) {
           serverCmsCache.hiddenBlogIds = data.hiddenBlogIds;
@@ -389,6 +424,8 @@ async function hydratePublicServerCms(force = false): Promise<void> {
         .eq('status', 'published');
 
       if (!postErr) {
+        postgresTablesReadyState = true;
+        cloudBackendState = 'supabase-postgres';
         setSupabaseCmsReady(true);
         const sbBlogs = (postRows || [])
           .map((row) => row?.data as CmsBlogPost | undefined)
@@ -409,7 +446,10 @@ async function hydratePublicServerCms(force = false): Promise<void> {
           }
         }
       } else if (isMissingSupabaseCmsTableError(postErr)) {
-        setSupabaseCmsReady(false);
+        postgresTablesReadyState = false;
+        if (!serverConfirmedCloud) {
+          setSupabaseCmsReady(false);
+        }
       }
     } catch {
       // Graceful offline fallback
@@ -484,14 +524,34 @@ async function fetchAdminCmsWithAuth(
 
 async function hydrateAdminServerCms(): Promise<void> {
   try {
+    let serverConfirmedCloud = false;
     try {
       const res = await fetchAdminCmsWithAuth('/api/admin/cms/bootstrap');
       if (res.ok) {
         const data = (await res.json()) as Partial<ServerCmsCache> & {
           supabaseCmsReady?: boolean;
+          cloudSyncReady?: boolean;
+          postgresTablesReady?: boolean;
+          cloudBackend?: CloudBackendMode;
         };
-        if (typeof data.supabaseCmsReady === 'boolean') {
-          setSupabaseCmsReady(data.supabaseCmsReady);
+        if (typeof data.postgresTablesReady === 'boolean') {
+          postgresTablesReadyState = data.postgresTablesReady;
+        }
+        if (data.cloudBackend) {
+          cloudBackendState = data.cloudBackend;
+        }
+        const isCloudReady =
+          typeof data.cloudSyncReady === 'boolean'
+            ? data.cloudSyncReady
+            : typeof data.supabaseCmsReady === 'boolean'
+              ? data.supabaseCmsReady
+              : null;
+        if (typeof isCloudReady === 'boolean') {
+          serverConfirmedCloud = isCloudReady;
+          setSupabaseCmsReady(isCloudReady);
+        }
+        if (data.deletedAtMap && typeof data.deletedAtMap === 'object') {
+          serverCmsCache.deletedAtMap = data.deletedAtMap;
         }
         if (Array.isArray(data.deletedBlogIds)) {
           serverCmsCache.deletedBlogIds = data.deletedBlogIds;
@@ -515,6 +575,8 @@ async function hydrateAdminServerCms(): Promise<void> {
         .from('cms_posts')
         .select('data');
       if (!postErr) {
+        postgresTablesReadyState = true;
+        cloudBackendState = 'supabase-postgres';
         setSupabaseCmsReady(true);
         const sbBlogs = (postRows || [])
           .map((row) => row?.data as CmsBlogPost | undefined)
@@ -537,7 +599,10 @@ async function hydrateAdminServerCms(): Promise<void> {
           }
         }
       } else if (isMissingSupabaseCmsTableError(postErr)) {
-        setSupabaseCmsReady(false);
+        postgresTablesReadyState = false;
+        if (!serverConfirmedCloud) {
+          setSupabaseCmsReady(false);
+        }
       }
     }
 
@@ -1057,6 +1122,10 @@ export async function saveBlogPostToFirestore(input: SaveBlogInput): Promise<str
   serverCmsCache.deletedBlogIds = serverCmsCache.deletedBlogIds.filter(
     (dId) => dId !== serverBody.blog!.id && dId !== serverBody.blog!.slug
   );
+  if (serverCmsCache.deletedAtMap) {
+    delete serverCmsCache.deletedAtMap[serverBody.blog.id];
+    if (serverBody.blog.slug) delete serverCmsCache.deletedAtMap[serverBody.blog.slug];
+  }
   serverCmsCache.hiddenBlogIds = serverCmsCache.hiddenBlogIds.filter(
     (hId) => hId !== serverBody.blog!.id && hId !== serverBody.blog!.slug
   );
@@ -1124,6 +1193,10 @@ export async function updateBlogStatus(
   serverCmsCache.deletedBlogIds = serverCmsCache.deletedBlogIds.filter(
     (dId) => dId !== id && dId !== body.blog!.id
   );
+  if (serverCmsCache.deletedAtMap) {
+    delete serverCmsCache.deletedAtMap[id];
+    delete serverCmsCache.deletedAtMap[body.blog.id];
+  }
   if (status === 'published') {
     serverCmsCache.hiddenBlogIds = serverCmsCache.hiddenBlogIds.filter(
       (hId) => hId !== id && hId !== body.blog!.id
@@ -1181,6 +1254,10 @@ export async function deleteBlogPost(id: string): Promise<void> {
   if (!serverCmsCache.deletedBlogIds.includes(id)) {
     serverCmsCache.deletedBlogIds = [id, ...serverCmsCache.deletedBlogIds].slice(0, 200);
   }
+  serverCmsCache.deletedAtMap = {
+    ...(serverCmsCache.deletedAtMap || {}),
+    [id]: new Date().toISOString(),
+  };
   if (!serverCmsCache.hiddenBlogIds.includes(id)) {
     serverCmsCache.hiddenBlogIds = [id, ...serverCmsCache.hiddenBlogIds].slice(0, 200);
   }
@@ -2102,10 +2179,138 @@ export async function syncLocalCmsToFirestore(): Promise<{ syncedBlogs: number }
   return { syncedBlogs };
 }
 
+export async function syncAllCmsToServerCloud(): Promise<{
+  ok: boolean;
+  cloudBackend: CloudBackendMode;
+  postgresTablesReady: boolean;
+  syncedBlogs: number;
+  totalBlogs: number;
+  error?: string;
+}> {
+  const localBackup = readLocalCmsBackup();
+  const payload = {
+    blogs: localBackup.blogs || serverCmsCache.blogs,
+    deletedBlogIds: Array.from(
+      new Set([...(localBackup.deletedBlogIds || []), ...serverCmsCache.deletedBlogIds])
+    ),
+    deletedAtMap: {
+      ...(localBackup.deletedAtMap || {}),
+      ...(serverCmsCache.deletedAtMap || {}),
+    },
+    categories:
+      localBackup.categories && localBackup.categories.length > 0
+        ? localBackup.categories
+        : serverCmsCache.categories,
+    authors:
+      localBackup.authors && localBackup.authors.length > 0
+        ? localBackup.authors
+        : serverCmsCache.authors,
+    media:
+      localBackup.media && localBackup.media.length > 0
+        ? localBackup.media
+        : serverCmsCache.media,
+    settings: serverCmsCache.settings || localBackup.settings || null,
+  };
+
+  try {
+    const res = await fetchAdminCmsWithAuth(
+      '/api/admin/cms/cloud-sync',
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(payload),
+      },
+      'Admin sign-in is required to sync with Cloud.'
+    );
+    const body = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      cloudSynced?: boolean;
+      cloudSyncReady?: boolean;
+      postgresTablesReady?: boolean;
+      cloudBackend?: CloudBackendMode;
+      syncedBlogs?: number;
+      totalBlogs?: number;
+      store?: ServerCmsCache;
+      error?: string;
+    };
+
+    if (!res.ok) {
+      return {
+        ok: false,
+        cloudBackend: cloudBackendState,
+        postgresTablesReady: Boolean(postgresTablesReadyState),
+        syncedBlogs: 0,
+        totalBlogs: serverCmsCache.blogs.length,
+        error: body.error || `Cloud sync request failed (${res.status}).`,
+      };
+    }
+
+    if (typeof body.postgresTablesReady === 'boolean') {
+      postgresTablesReadyState = body.postgresTablesReady;
+    }
+    if (body.cloudBackend) {
+      cloudBackendState = body.cloudBackend;
+    }
+
+    const synced = Boolean(body.cloudSynced || body.cloudSyncReady);
+    if (synced) {
+      setSupabaseCmsReady(true);
+    }
+
+    if (body.store) {
+      if (body.store.deletedAtMap && typeof body.store.deletedAtMap === 'object') {
+        serverCmsCache.deletedAtMap = body.store.deletedAtMap;
+      }
+      if (Array.isArray(body.store.deletedBlogIds)) {
+        serverCmsCache.deletedBlogIds = body.store.deletedBlogIds;
+        const deletedSet = new Set(body.store.deletedBlogIds);
+        serverCmsCache.blogs = serverCmsCache.blogs.filter((b) => !deletedSet.has(b.id));
+      }
+      if (Array.isArray(body.store.blogs)) mergeBlogsIntoCache(body.store.blogs, false);
+      if (Array.isArray(body.store.categories)) mergeCategoriesIntoCache(body.store.categories);
+      if (Array.isArray(body.store.authors)) mergeAuthorsIntoCache(body.store.authors);
+      if (Array.isArray(body.store.media)) mergeMediaIntoCache(body.store.media);
+      if (body.store.settings) serverCmsCache.settings = body.store.settings;
+      emitServerCmsChange();
+    }
+
+    return {
+      ok: synced,
+      cloudBackend: body.cloudBackend || cloudBackendState,
+      postgresTablesReady: Boolean(body.postgresTablesReady),
+      syncedBlogs: body.syncedBlogs ?? serverCmsCache.blogs.length,
+      totalBlogs: body.totalBlogs ?? serverCmsCache.blogs.length,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      cloudBackend: cloudBackendState,
+      postgresTablesReady: Boolean(postgresTablesReadyState),
+      syncedBlogs: 0,
+      totalBlogs: serverCmsCache.blogs.length,
+      error: err instanceof Error ? err.message : 'Unable to reach Cloud Sync server.',
+    };
+  }
+}
+
 export async function syncLocalCmsToSupabase(): Promise<{
   ready: boolean;
   syncedBlogs: number;
+  cloudBackend?: CloudBackendMode;
 }> {
+  // 1. Try server-side unified Cloud Sync first (works via Supabase Cloud Storage & Postgres with zero SQL setup)
+  const serverSync = await syncAllCmsToServerCloud();
+  if (serverSync.ok) {
+    return {
+      ready: true,
+      syncedBlogs: serverSync.syncedBlogs,
+      cloudBackend: serverSync.cloudBackend,
+    };
+  }
+
+  // 2. Fallback to direct Supabase Postgres sync if active
   const { data: sbSession } = await supabase.auth.getSession();
   if (!sbSession.session?.access_token) {
     return { ready: supabaseCmsReadyState === true, syncedBlogs: 0 };
@@ -2117,11 +2322,16 @@ export async function syncLocalCmsToSupabase(): Promise<{
 
   if (checkErr) {
     if (isMissingSupabaseCmsTableError(checkErr)) {
-      setSupabaseCmsReady(false);
+      postgresTablesReadyState = false;
+      if (supabaseCmsReadyState !== true) {
+        setSupabaseCmsReady(false);
+      }
     }
     return { ready: false, syncedBlogs: 0 };
   }
 
+  postgresTablesReadyState = true;
+  cloudBackendState = 'supabase-postgres';
   setSupabaseCmsReady(true);
   await hydrateAdminServerCms();
 
@@ -2175,7 +2385,7 @@ export async function syncLocalCmsToSupabase(): Promise<{
     await persistMetaToSupabaseDirect('settings', serverCmsCache.settings, false).catch(() => {});
   }
 
-  return { ready: true, syncedBlogs };
+  return { ready: true, syncedBlogs, cloudBackend: 'supabase-postgres' };
 }
 
 export async function recheckSupabaseCmsReady(): Promise<boolean> {

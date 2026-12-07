@@ -20,8 +20,11 @@ import {
   deleteServerCategory,
   deleteServerMediaItem,
   getHiddenBlogIds,
+  mergeCmsStores,
+  normalizeStoreShape,
   readCmsStore,
   resolveUploadedFilePath,
+  sanitizeHtmlServer,
   saveServerCmsSettings,
   saveUploadedMediaBinary,
   slugifyServerCms,
@@ -30,6 +33,7 @@ import {
   upsertServerBlog,
   upsertServerCategory,
   writeCmsStore,
+  writeUploadedFileCache,
   type ServerCmsStoreData,
 } from './src/server/cmsFileStore.ts';
 import type {
@@ -54,8 +58,14 @@ function resolveServerSupabaseUrl(): string {
       try {
         const parsed = new URL(candidate);
         if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
-          const cleanPath = parsed.pathname.replace(/\/rest\/v1\/?$/i, '').replace(/\/+$/, '');
-          return `${parsed.origin}${cleanPath}`;
+          const dashboardMatch = parsed.pathname.match(/^\/dashboard\/project\/([a-z0-9_-]+)/i);
+          if (parsed.hostname.toLowerCase().endsWith('supabase.com') && dashboardMatch?.[1]) {
+            return `https://${dashboardMatch[1].toLowerCase()}.supabase.co`;
+          }
+          if (parsed.hostname.toLowerCase() === 'supabase.com') {
+            continue;
+          }
+          return parsed.origin;
         }
       } catch {
         // Ignore invalid URL and continue
@@ -267,6 +277,7 @@ async function fetchPublicBlogsForSeo(): Promise<SeoBlogDoc[]> {
     faqs: b.faqs,
   }));
 
+  await ensureCloudStoreHydrated(false);
   const currentStore = readCmsStore();
   const supaPublic = await readSupabasePublicCms();
   const hiddenSet = new Set(getHiddenBlogIds(currentStore, supaPublic.nonPublishedIds));
@@ -759,6 +770,194 @@ async function syncMetaToSupabase(
   }
 }
 
+const SUPABASE_CMS_BUCKET = 'cu-cms-private';
+const SUPABASE_CMS_STORE_PATH = 'cms-state/store.json';
+let cloudBucketVerifiedAt = 0;
+let cloudHydratedOnce = false;
+let cloudHydrateInFlight: Promise<boolean> | null = null;
+let cloudStorageReadyFlag = false;
+
+async function ensureSupabaseCmsBucket(): Promise<boolean> {
+  const sb = getServerSupabaseClient();
+  if (!sb) {
+    cloudStorageReadyFlag = false;
+    return false;
+  }
+  if (Date.now() - cloudBucketVerifiedAt < 10 * 60_000) {
+    cloudStorageReadyFlag = true;
+    return true;
+  }
+  try {
+    const { data, error } = await sb.storage.getBucket(SUPABASE_CMS_BUCKET);
+    if (!error && data) {
+      cloudBucketVerifiedAt = Date.now();
+      cloudStorageReadyFlag = true;
+      return true;
+    }
+    const { error: createErr } = await sb.storage.createBucket(SUPABASE_CMS_BUCKET, {
+      public: false,
+    });
+    if (!createErr || /already exists|duplicate/i.test(createErr.message || '')) {
+      cloudBucketVerifiedAt = Date.now();
+      cloudStorageReadyFlag = true;
+      return true;
+    }
+  } catch {
+    // Fall through to false
+  }
+  cloudStorageReadyFlag = false;
+  return false;
+}
+
+async function downloadStoreFromSupabaseCloud(): Promise<{
+  store: ServerCmsStoreData | null;
+  ready: boolean;
+}> {
+  const sb = getServerSupabaseClient();
+  if (!sb) return { store: null, ready: false };
+  const bucketOk = await ensureSupabaseCmsBucket();
+  if (!bucketOk) return { store: null, ready: false };
+
+  try {
+    const { data, error } = await sb.storage
+      .from(SUPABASE_CMS_BUCKET)
+      .download(SUPABASE_CMS_STORE_PATH);
+    if (error || !data) {
+      const msg = String(error?.message || '').toLowerCase();
+      const status = String((error as { statusCode?: string | number })?.statusCode || '');
+      if (status === '404' || msg.includes('not found') || msg.includes('object not found')) {
+        return { store: null, ready: true };
+      }
+      return { store: null, ready: true };
+    }
+    const raw = await data.text();
+    const parsed = JSON.parse(raw) as Partial<ServerCmsStoreData>;
+    return { store: normalizeStoreShape(parsed), ready: true };
+  } catch {
+    return { store: null, ready: true };
+  }
+}
+
+async function persistStoreToSupabaseCloud(store: ServerCmsStoreData): Promise<boolean> {
+  const sb = getServerSupabaseClient();
+  if (!sb) return false;
+  const bucketOk = await ensureSupabaseCmsBucket();
+  if (!bucketOk) return false;
+  try {
+    const payload = Buffer.from(JSON.stringify(normalizeStoreShape(store)), 'utf8');
+    const { error } = await sb.storage
+      .from(SUPABASE_CMS_BUCKET)
+      .upload(SUPABASE_CMS_STORE_PATH, payload, {
+        upsert: true,
+        contentType: 'application/json',
+        cacheControl: '0',
+      });
+    if (!error) {
+      cloudStorageReadyFlag = true;
+      return true;
+    }
+  } catch {
+    // Ignore transient failure
+  }
+  return false;
+}
+
+async function ensureCloudStoreHydrated(force = false): Promise<boolean> {
+  if (!force && cloudHydratedOnce) return cloudStorageReadyFlag;
+  if (cloudHydrateInFlight) return cloudHydrateInFlight;
+
+  cloudHydrateInFlight = (async () => {
+    try {
+      const { store: cloudStore, ready } = await downloadStoreFromSupabaseCloud();
+      cloudStorageReadyFlag = ready;
+      cloudHydratedOnce = true;
+      if (!ready) return false;
+
+      const localStore = readCmsStore();
+      if (cloudStore) {
+        const merged = mergeCmsStores(localStore, cloudStore);
+        writeCmsStore(merged);
+        const localHasNewerData =
+          merged.blogs.length !== cloudStore.blogs.length ||
+          merged.deletedBlogIds.length !== cloudStore.deletedBlogIds.length ||
+          merged.categories.length !== cloudStore.categories.length ||
+          merged.authors.length !== cloudStore.authors.length ||
+          merged.media.length !== cloudStore.media.length;
+        if (localHasNewerData) {
+          await persistStoreToSupabaseCloud(merged);
+        }
+      } else if (
+        localStore.blogs.length > 0 ||
+        localStore.deletedBlogIds.length > 0 ||
+        localStore.categories.length > 0 ||
+        localStore.authors.length > 0 ||
+        localStore.media.length > 0 ||
+        Boolean(localStore.settings)
+      ) {
+        await persistStoreToSupabaseCloud(localStore);
+      }
+      return true;
+    } catch {
+      return cloudStorageReadyFlag;
+    } finally {
+      cloudHydrateInFlight = null;
+    }
+  })();
+
+  return cloudHydrateInFlight;
+}
+
+async function uploadMediaBinaryToCloud(
+  fileName: string,
+  buffer: Buffer,
+  mimeType: string
+): Promise<boolean> {
+  const sb = getServerSupabaseClient();
+  if (!sb) return false;
+  if (!(await ensureSupabaseCmsBucket())) return false;
+  try {
+    const { error } = await sb.storage
+      .from(SUPABASE_CMS_BUCKET)
+      .upload(`uploads/${fileName}`, buffer, {
+        upsert: true,
+        contentType: mimeType,
+        cacheControl: '31536000',
+      });
+    return !error;
+  } catch {
+    return false;
+  }
+}
+
+async function downloadMediaBinaryFromCloud(
+  fileName: string
+): Promise<{ filePath: string; mimeType: string } | null> {
+  const sb = getServerSupabaseClient();
+  if (!sb) return null;
+  if (!(await ensureSupabaseCmsBucket())) return null;
+  try {
+    const { data, error } = await sb.storage
+      .from(SUPABASE_CMS_BUCKET)
+      .download(`uploads/${fileName}`);
+    if (error || !data) return null;
+    const arrayBuf = await data.arrayBuffer();
+    const buf = Buffer.from(arrayBuf);
+    return writeUploadedFileCache(fileName, buf);
+  } catch {
+    return null;
+  }
+}
+
+async function deleteMediaBinaryFromCloud(fileName: string): Promise<void> {
+  const sb = getServerSupabaseClient();
+  if (!sb) return;
+  try {
+    await sb.storage.from(SUPABASE_CMS_BUCKET).remove([`uploads/${fileName}`]);
+  } catch {
+    // Non-fatal
+  }
+}
+
 function escapeHtmlAttr(str: string): string {
   return str
     .replace(/&/g, '&amp;')
@@ -1096,9 +1295,13 @@ async function startServer(): Promise<void> {
     }
     next();
   });
-  // Serve uploaded CMS images publicly with strict filename & MIME validation
-  app.get('/cms-uploads/:filename', (req: Request, res: Response) => {
-    const resolved = resolveUploadedFilePath(String(req.params.filename || ''));
+  // Serve uploaded CMS images publicly with strict filename & MIME validation (+ cloud fallback if local disk cleared)
+  app.get('/cms-uploads/:filename', async (req: Request, res: Response) => {
+    const fileName = String(req.params.filename || '');
+    let resolved = resolveUploadedFilePath(fileName);
+    if (!resolved) {
+      resolved = await downloadMediaBinaryFromCloud(fileName);
+    }
     if (!resolved) {
       res.status(404).end();
       return;
@@ -1150,6 +1353,9 @@ async function startServer(): Promise<void> {
           height,
           uploadedByUid: adminUser.uid,
         });
+        const uploadedDiskName = item.url.startsWith('/cms-uploads/')
+          ? item.url.slice('/cms-uploads/'.length)
+          : '';
         const durableUrl =
           rawData.startsWith('data:image/') && rawData.length <= 240_000 ? rawData : item.url;
         const durableItem: MediaLibraryItem = { ...item, url: durableUrl };
@@ -1158,13 +1364,23 @@ async function startServer(): Promise<void> {
           storeNow.media = [durableItem, ...storeNow.media.filter((m) => m.id !== item.id)];
           writeCmsStore(storeNow);
         }
-        const supabasePersisted = await syncMetaToSupabase(
-          adminUser,
-          'media',
-          readCmsStore().media.filter((m) => !m.url.startsWith('/cms-uploads/'))
-        );
+        const [binaryCloudOk, storeCloudOk, postgresOk] = await Promise.all([
+          uploadedDiskName
+            ? uploadMediaBinaryToCloud(uploadedDiskName, buffer, item.mimeType || 'image/webp')
+            : Promise.resolve(true),
+          persistStoreToSupabaseCloud(readCmsStore()),
+          syncMetaToSupabase(
+            adminUser,
+            'media',
+            readCmsStore().media.filter((m) => !m.url.startsWith('/cms-uploads/'))
+          ),
+        ]);
         invalidatePublicCmsCaches();
-        res.status(200).json({ item: durableItem, supabasePersisted });
+        res.status(200).json({
+          item: durableItem,
+          cloudPersisted: binaryCloudOk && storeCloudOk,
+          supabasePersisted: postgresOk || storeCloudOk,
+        });
       } catch (err) {
         res.status(400).json({
           error: err instanceof Error ? err.message : 'Unable to process image upload.',
@@ -1205,13 +1421,15 @@ async function startServer(): Promise<void> {
     let supabaseReachable = false;
     let leadsReady = false;
     let cmsTablesReady = false;
+    let cloudStorageReady = false;
     let supabaseLatencyMs = 0;
     const sbStart = Date.now();
     try {
       const sbClient = getServerSupabaseClient() || getPublicSupabaseClient();
-      const [leadsRes, metaRes] = await Promise.all([
+      const [leadsRes, metaRes, bucketOk] = await Promise.all([
         sbClient.from('leads').select('id', { count: 'exact', head: true }),
         sbClient.from('cms_meta').select('key').limit(1),
+        ensureSupabaseCmsBucket(),
       ]);
       const validPostgrestCodes = new Set(['PGRST116', 'PGRST205', '42501', '42P01']);
       const leadsResponded =
@@ -1220,7 +1438,8 @@ async function startServer(): Promise<void> {
         !metaRes.error || validPostgrestCodes.has(String(metaRes.error.code || ''));
       leadsReady = !leadsRes.error || leadsRes.error.code === '42501';
       cmsTablesReady = !metaRes.error || metaRes.error.code === 'PGRST116';
-      supabaseReachable = Boolean(leadsResponded || metaResponded);
+      cloudStorageReady = bucketOk;
+      supabaseReachable = Boolean(leadsResponded || metaResponded || cloudStorageReady);
     } catch {
       supabaseReachable = false;
     } finally {
@@ -1240,6 +1459,8 @@ async function startServer(): Promise<void> {
         supabaseReachable,
         leadsReady,
         cmsTablesReady,
+        cloudStorageReady,
+        cloudSyncReady: cmsTablesReady || cloudStorageReady,
         supabaseLatencyMs,
         serviceRoleConfigured: Boolean(getServerSupabaseClient()),
       },
@@ -1259,6 +1480,7 @@ async function startServer(): Promise<void> {
       res.status(200).json(publicCmsCache.data);
       return;
     }
+    await ensureCloudStoreHydrated(false);
     const store = readCmsStore();
     const supa = await readSupabasePublicCms();
     const hiddenBlogIds = getHiddenBlogIds(store, supa.nonPublishedIds);
@@ -1297,13 +1519,21 @@ async function startServer(): Promise<void> {
     for (const a of store.authors) authMap.set(a.id, a);
     for (const a of supa.authors) authMap.set(a.id, a);
 
+    const cloudReady = supa.tableReady || cloudStorageReadyFlag;
     const payload = {
       blogs: Array.from(blogMap.values()),
       hiddenBlogIds,
       categories: Array.from(catMap.values()),
       authors: Array.from(authMap.values()),
       settings: supa.settings || store.settings,
-      supabaseCmsReady: supa.tableReady,
+      supabaseCmsReady: cloudReady,
+      cloudSyncReady: cloudReady,
+      postgresTablesReady: supa.tableReady,
+      cloudBackend: supa.tableReady
+        ? 'supabase-postgres'
+        : cloudStorageReadyFlag
+          ? 'supabase-storage'
+          : 'local',
     };
     publicCmsCache = { expiresAt: Date.now() + PUBLIC_CMS_CACHE_TTL_MS, data: payload };
     res.setHeader('Cache-Control', 'public, max-age=15, stale-while-revalidate=60');
@@ -1317,8 +1547,100 @@ async function startServer(): Promise<void> {
       res.status(401).json({ error: 'Unauthorized: Valid verified Admin token required.' });
       return;
     }
-    const { store, supabaseCmsReady } = await loadAdminCmsWithSupabase(adminUser);
-    res.status(200).json({ ...store, supabaseCmsReady });
+    await ensureCloudStoreHydrated(true);
+    const { store, supabaseCmsReady: postgresReady } = await loadAdminCmsWithSupabase(adminUser);
+    const cloudReady = postgresReady || cloudStorageReadyFlag;
+    res.status(200).json({
+      ...store,
+      supabaseCmsReady: cloudReady,
+      cloudSyncReady: cloudReady,
+      postgresTablesReady: postgresReady,
+      cloudBackend: postgresReady
+        ? 'supabase-postgres'
+        : cloudStorageReadyFlag
+          ? 'supabase-storage'
+          : 'local',
+    });
+  });
+
+  // One-click full Cloud Sync (merges browser local backup + disk + Supabase Cloud Storage + Postgres)
+  app.post('/api/admin/cms/cloud-sync', async (req: Request, res: Response) => {
+    const adminUser = await verifyAdminRequest(req);
+    if (!adminUser) {
+      res.status(401).json({ error: 'Unauthorized: Valid verified Admin token required.' });
+      return;
+    }
+
+    await ensureCloudStoreHydrated(true);
+    const { store: currentServerStore, supabaseCmsReady: postgresReady } =
+      await loadAdminCmsWithSupabase(adminUser);
+
+    const body = (req.body || {}) as Partial<ServerCmsStoreData>;
+    const sanitizedClientBlogs: CmsBlogPost[] = [];
+    if (Array.isArray(body.blogs)) {
+      for (const rawBlog of body.blogs.slice(0, 100)) {
+        if (!rawBlog || !rawBlog.id || !rawBlog.title) continue;
+        sanitizedClientBlogs.push({
+          ...rawBlog,
+          id: slugifyServerCms(String(rawBlog.slug || rawBlog.id), 90) || String(rawBlog.id).slice(0, 90),
+          slug: slugifyServerCms(String(rawBlog.slug || rawBlog.id), 90) || String(rawBlog.slug || rawBlog.id).slice(0, 90),
+          title: String(rawBlog.title).trim().slice(0, 180),
+          excerpt: String(rawBlog.excerpt || '').trim().slice(0, 500),
+          contentHtml: sanitizeHtmlServer(String(rawBlog.contentHtml || '')),
+        });
+      }
+    }
+
+    const clientStore = normalizeStoreShape({
+      blogs: sanitizedClientBlogs,
+      deletedBlogIds: Array.isArray(body.deletedBlogIds) ? body.deletedBlogIds : [],
+      deletedAtMap: body.deletedAtMap,
+      categories: Array.isArray(body.categories) ? body.categories : [],
+      authors: Array.isArray(body.authors) ? body.authors : [],
+      media: Array.isArray(body.media) ? body.media : [],
+      settings: body.settings && typeof body.settings === 'object' ? body.settings : null,
+    });
+
+    const merged = mergeCmsStores(currentServerStore, clientStore);
+    writeCmsStore(merged);
+
+    const cloudOk = await persistStoreToSupabaseCloud(merged);
+    let postgresSyncedCount = 0;
+    if (postgresReady) {
+      for (const blog of merged.blogs) {
+        const ok = await syncBlogToSupabase(adminUser, blog);
+        if (ok) postgresSyncedCount += 1;
+      }
+      await Promise.all([
+        syncMetaToSupabase(adminUser, 'categories', merged.categories),
+        syncMetaToSupabase(adminUser, 'authors', merged.authors),
+        syncMetaToSupabase(
+          adminUser,
+          'media',
+          merged.media.filter((m) => !m.url.startsWith('/cms-uploads/'))
+        ),
+        merged.settings
+          ? syncMetaToSupabase(adminUser, 'settings', merged.settings)
+          : Promise.resolve(true),
+      ]);
+    }
+
+    invalidatePublicCmsCaches();
+    const cloudSyncReady = postgresReady || cloudOk || cloudStorageReadyFlag;
+    res.status(200).json({
+      ok: true,
+      cloudSynced: cloudSyncReady,
+      cloudSyncReady,
+      postgresTablesReady: postgresReady,
+      cloudBackend: postgresReady
+        ? 'supabase-postgres'
+        : cloudOk || cloudStorageReadyFlag
+          ? 'supabase-storage'
+          : 'local',
+      syncedBlogs: Math.max(merged.blogs.length, postgresSyncedCount),
+      totalBlogs: merged.blogs.length,
+      store: merged,
+    });
   });
 
   app.get('/api/admin/cms/check-slug/:slug', async (req: Request, res: Response) => {
@@ -1355,9 +1677,16 @@ async function startServer(): Promise<void> {
     }
     try {
       const saved = upsertServerBlog(req.body || {}, adminUser.uid);
-      const supabasePersisted = await syncBlogToSupabase(adminUser, saved);
+      const [postgresOk, cloudOk] = await Promise.all([
+        syncBlogToSupabase(adminUser, saved),
+        persistStoreToSupabaseCloud(readCmsStore()),
+      ]);
       invalidatePublicCmsCaches();
-      res.status(200).json({ blog: saved, supabasePersisted });
+      res.status(200).json({
+        blog: saved,
+        cloudPersisted: cloudOk,
+        supabasePersisted: postgresOk || cloudOk,
+      });
     } catch (err) {
       res.status(400).json({
         error: err instanceof Error ? err.message : 'Unable to save blog post.',
@@ -1382,9 +1711,16 @@ async function startServer(): Promise<void> {
         res.status(404).json({ error: 'Blog post not found.' });
         return;
       }
-      const supabasePersisted = await syncBlogToSupabase(adminUser, updated);
+      const [postgresOk, cloudOk] = await Promise.all([
+        syncBlogToSupabase(adminUser, updated),
+        persistStoreToSupabaseCloud(readCmsStore()),
+      ]);
       invalidatePublicCmsCaches();
-      res.status(200).json({ blog: updated, supabasePersisted });
+      res.status(200).json({
+        blog: updated,
+        cloudPersisted: cloudOk,
+        supabasePersisted: postgresOk || cloudOk,
+      });
     } catch (err) {
       res.status(400).json({
         error: err instanceof Error ? err.message : 'Unable to update blog status.',
@@ -1400,9 +1736,16 @@ async function startServer(): Promise<void> {
     }
     const targetId = String(req.params.id || '');
     deleteServerBlog(targetId);
-    const supabasePersisted = await deleteBlogFromSupabase(adminUser, targetId);
+    const [postgresOk, cloudOk] = await Promise.all([
+      deleteBlogFromSupabase(adminUser, targetId),
+      persistStoreToSupabaseCloud(readCmsStore()),
+    ]);
     invalidatePublicCmsCaches();
-    res.status(200).json({ ok: true, supabasePersisted });
+    res.status(200).json({
+      ok: true,
+      cloudPersisted: cloudOk,
+      supabasePersisted: postgresOk || cloudOk,
+    });
   });
 
   app.post('/api/admin/cms/categories', async (req: Request, res: Response) => {
@@ -1418,13 +1761,17 @@ async function startServer(): Promise<void> {
         slug: req.body?.slug ? String(req.body.slug) : undefined,
         description: req.body?.description ? String(req.body.description) : '',
       });
-      const supabasePersisted = await syncMetaToSupabase(
-        adminUser,
-        'categories',
-        readCmsStore().categories
-      );
+      const currentStore = readCmsStore();
+      const [postgresOk, cloudOk] = await Promise.all([
+        syncMetaToSupabase(adminUser, 'categories', currentStore.categories),
+        persistStoreToSupabaseCloud(currentStore),
+      ]);
       invalidatePublicCmsCaches();
-      res.status(200).json({ category, supabasePersisted });
+      res.status(200).json({
+        category,
+        cloudPersisted: cloudOk,
+        supabasePersisted: postgresOk || cloudOk,
+      });
     } catch (err) {
       res.status(400).json({
         error: err instanceof Error ? err.message : 'Unable to save category.',
@@ -1439,13 +1786,17 @@ async function startServer(): Promise<void> {
       return;
     }
     deleteServerCategory(String(req.params.id || ''));
-    const supabasePersisted = await syncMetaToSupabase(
-      adminUser,
-      'categories',
-      readCmsStore().categories
-    );
+    const currentStore = readCmsStore();
+    const [postgresOk, cloudOk] = await Promise.all([
+      syncMetaToSupabase(adminUser, 'categories', currentStore.categories),
+      persistStoreToSupabaseCloud(currentStore),
+    ]);
     invalidatePublicCmsCaches();
-    res.status(200).json({ ok: true, supabasePersisted });
+    res.status(200).json({
+      ok: true,
+      cloudPersisted: cloudOk,
+      supabasePersisted: postgresOk || cloudOk,
+    });
   });
 
   app.post('/api/admin/cms/authors', async (req: Request, res: Response) => {
@@ -1463,13 +1814,17 @@ async function startServer(): Promise<void> {
         email: req.body?.email ? String(req.body.email) : '',
         avatarUrl: req.body?.avatarUrl ? String(req.body.avatarUrl) : '',
       });
-      const supabasePersisted = await syncMetaToSupabase(
-        adminUser,
-        'authors',
-        readCmsStore().authors
-      );
+      const currentStore = readCmsStore();
+      const [postgresOk, cloudOk] = await Promise.all([
+        syncMetaToSupabase(adminUser, 'authors', currentStore.authors),
+        persistStoreToSupabaseCloud(currentStore),
+      ]);
       invalidatePublicCmsCaches();
-      res.status(200).json({ author, supabasePersisted });
+      res.status(200).json({
+        author,
+        cloudPersisted: cloudOk,
+        supabasePersisted: postgresOk || cloudOk,
+      });
     } catch (err) {
       res.status(400).json({
         error: err instanceof Error ? err.message : 'Unable to save author.',
@@ -1484,13 +1839,17 @@ async function startServer(): Promise<void> {
       return;
     }
     deleteServerAuthor(String(req.params.id || ''));
-    const supabasePersisted = await syncMetaToSupabase(
-      adminUser,
-      'authors',
-      readCmsStore().authors
-    );
+    const currentStore = readCmsStore();
+    const [postgresOk, cloudOk] = await Promise.all([
+      syncMetaToSupabase(adminUser, 'authors', currentStore.authors),
+      persistStoreToSupabaseCloud(currentStore),
+    ]);
     invalidatePublicCmsCaches();
-    res.status(200).json({ ok: true, supabasePersisted });
+    res.status(200).json({
+      ok: true,
+      cloudPersisted: cloudOk,
+      supabasePersisted: postgresOk || cloudOk,
+    });
   });
 
   app.post('/api/admin/cms/media/url', async (req: Request, res: Response) => {
@@ -1506,13 +1865,21 @@ async function startServer(): Promise<void> {
         altText: String(req.body?.altText || ''),
         uploadedByUid: adminUser.uid,
       });
-      const supabasePersisted = await syncMetaToSupabase(
-        adminUser,
-        'media',
-        readCmsStore().media.filter((m) => !m.url.startsWith('/cms-uploads/'))
-      );
+      const currentStore = readCmsStore();
+      const [postgresOk, cloudOk] = await Promise.all([
+        syncMetaToSupabase(
+          adminUser,
+          'media',
+          currentStore.media.filter((m) => !m.url.startsWith('/cms-uploads/'))
+        ),
+        persistStoreToSupabaseCloud(currentStore),
+      ]);
       invalidatePublicCmsCaches();
-      res.status(200).json({ item, supabasePersisted });
+      res.status(200).json({
+        item,
+        cloudPersisted: cloudOk,
+        supabasePersisted: postgresOk || cloudOk,
+      });
     } catch (err) {
       res.status(400).json({
         error: err instanceof Error ? err.message : 'Unable to save media URL.',
@@ -1526,14 +1893,29 @@ async function startServer(): Promise<void> {
       res.status(401).json({ error: 'Unauthorized' });
       return;
     }
-    deleteServerMediaItem(String(req.params.id || ''));
-    const supabasePersisted = await syncMetaToSupabase(
-      adminUser,
-      'media',
-      readCmsStore().media.filter((m) => !m.url.startsWith('/cms-uploads/'))
-    );
+    const targetId = String(req.params.id || '');
+    const beforeStore = readCmsStore();
+    const targetMedia = beforeStore.media.find((m) => m.id === targetId);
+    const cloudUploadName = targetMedia?.url?.startsWith('/cms-uploads/')
+      ? targetMedia.url.slice('/cms-uploads/'.length)
+      : '';
+    deleteServerMediaItem(targetId);
+    const currentStore = readCmsStore();
+    const [postgresOk, cloudOk] = await Promise.all([
+      syncMetaToSupabase(
+        adminUser,
+        'media',
+        currentStore.media.filter((m) => !m.url.startsWith('/cms-uploads/'))
+      ),
+      persistStoreToSupabaseCloud(currentStore),
+      cloudUploadName ? deleteMediaBinaryFromCloud(cloudUploadName) : Promise.resolve(),
+    ]);
     invalidatePublicCmsCaches();
-    res.status(200).json({ ok: true, supabasePersisted });
+    res.status(200).json({
+      ok: true,
+      cloudPersisted: cloudOk,
+      supabasePersisted: postgresOk || cloudOk,
+    });
   });
 
   app.put('/api/admin/cms/settings', async (req: Request, res: Response) => {
@@ -1544,9 +1926,16 @@ async function startServer(): Promise<void> {
     }
     try {
       const settings = saveServerCmsSettings(req.body || {});
-      const supabasePersisted = await syncMetaToSupabase(adminUser, 'settings', settings);
+      const [postgresOk, cloudOk] = await Promise.all([
+        syncMetaToSupabase(adminUser, 'settings', settings),
+        persistStoreToSupabaseCloud(readCmsStore()),
+      ]);
       invalidatePublicCmsCaches();
-      res.status(200).json({ settings, supabasePersisted });
+      res.status(200).json({
+        settings,
+        cloudPersisted: cloudOk,
+        supabasePersisted: postgresOk || cloudOk,
+      });
     } catch (err) {
       res.status(400).json({
         error: err instanceof Error ? err.message : 'Unable to save settings.',
@@ -2287,6 +2676,7 @@ async function startServer(): Promise<void> {
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`Server listening on http://0.0.0.0:${PORT}`);
+    void ensureCloudStoreHydrated(false);
   });
 }
 

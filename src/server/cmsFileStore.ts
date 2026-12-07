@@ -14,10 +14,12 @@ import type {
 export interface ServerCmsStoreData {
   blogs: CmsBlogPost[];
   deletedBlogIds: string[];
+  deletedAtMap?: Record<string, string>;
   categories: BlogCategoryItem[];
   authors: BlogAuthorItem[];
   media: MediaLibraryItem[];
   settings: CmsSettingsDoc | null;
+  storeUpdatedAt?: string;
 }
 
 const CMS_DATA_DIR = path.resolve(process.cwd(), '.cms-data');
@@ -39,6 +41,7 @@ function emptyStore(): ServerCmsStoreData {
   return {
     blogs: [],
     deletedBlogIds: [],
+    deletedAtMap: {},
     categories: [],
     authors: [],
     media: [],
@@ -46,14 +49,61 @@ function emptyStore(): ServerCmsStoreData {
   };
 }
 
+function normalizeDeletedAtMap(
+  rawMap: unknown,
+  deletedIds: string[]
+): Record<string, string> {
+  const result: Record<string, string> = {};
+  if (rawMap && typeof rawMap === 'object') {
+    for (const [k, v] of Object.entries(rawMap as Record<string, unknown>)) {
+      const cleanKey = String(k).trim();
+      const cleanVal = typeof v === 'string' && v.trim() ? v.trim() : '';
+      if (cleanKey && cleanVal) {
+        result[cleanKey] = cleanVal;
+      }
+    }
+  }
+  for (const id of deletedIds) {
+    if (id && !result[id]) {
+      result[id] = new Date(0).toISOString();
+    }
+  }
+  return result;
+}
+
+export function normalizeStoreShape(parsed: Partial<ServerCmsStoreData>): ServerCmsStoreData {
+  const deletedBlogIds = Array.isArray(parsed.deletedBlogIds)
+    ? Array.from(new Set(parsed.deletedBlogIds.map((id) => String(id).trim()).filter(Boolean)))
+    : [];
+  const deletedAtMap = normalizeDeletedAtMap(parsed.deletedAtMap, deletedBlogIds);
+  for (const k of Object.keys(deletedAtMap)) {
+    if (!deletedBlogIds.includes(k)) {
+      deletedBlogIds.push(k);
+    }
+  }
+  return {
+    blogs: Array.isArray(parsed.blogs) ? parsed.blogs : [],
+    deletedBlogIds,
+    deletedAtMap,
+    categories: Array.isArray(parsed.categories) ? parsed.categories : [],
+    authors: Array.isArray(parsed.authors) ? parsed.authors : [],
+    media: Array.isArray(parsed.media) ? parsed.media : [],
+    settings: parsed.settings && typeof parsed.settings === 'object' ? parsed.settings : null,
+    storeUpdatedAt:
+      typeof parsed.storeUpdatedAt === 'string' ? parsed.storeUpdatedAt : undefined,
+  };
+}
+
 function cloneStore(store: ServerCmsStoreData): ServerCmsStoreData {
   return {
     blogs: [...store.blogs],
     deletedBlogIds: [...store.deletedBlogIds],
+    deletedAtMap: store.deletedAtMap ? { ...store.deletedAtMap } : {},
     categories: [...store.categories],
     authors: [...store.authors],
     media: [...store.media],
     settings: store.settings ? { ...store.settings } : null,
+    storeUpdatedAt: store.storeUpdatedAt,
   };
 }
 
@@ -70,16 +120,7 @@ export function readCmsStore(): ServerCmsStoreData {
     }
     const raw = fs.readFileSync(CMS_STORE_FILE, 'utf8');
     const parsed = JSON.parse(raw) as Partial<ServerCmsStoreData>;
-    const normalized: ServerCmsStoreData = {
-      blogs: Array.isArray(parsed.blogs) ? parsed.blogs : [],
-      deletedBlogIds: Array.isArray(parsed.deletedBlogIds)
-        ? parsed.deletedBlogIds.map((id) => String(id).trim()).filter(Boolean)
-        : [],
-      categories: Array.isArray(parsed.categories) ? parsed.categories : [],
-      authors: Array.isArray(parsed.authors) ? parsed.authors : [],
-      media: Array.isArray(parsed.media) ? parsed.media : [],
-      settings: parsed.settings && typeof parsed.settings === 'object' ? parsed.settings : null,
-    };
+    const normalized = normalizeStoreShape(parsed);
     cachedCmsStore = normalized;
     return cloneStore(normalized);
   } catch {
@@ -89,11 +130,140 @@ export function readCmsStore(): ServerCmsStoreData {
 
 export function writeCmsStore(next: ServerCmsStoreData): void {
   ensureCmsDirs();
-  const snapshot = cloneStore(next);
+  const snapshot = cloneStore({
+    ...normalizeStoreShape(next),
+    storeUpdatedAt: new Date().toISOString(),
+  });
   const tmpFile = `${CMS_STORE_FILE}.${process.pid}.tmp`;
   fs.writeFileSync(tmpFile, JSON.stringify(snapshot, null, 2), 'utf8');
   fs.renameSync(tmpFile, CMS_STORE_FILE);
   cachedCmsStore = snapshot;
+}
+
+function getServerBlogTs(b: Partial<CmsBlogPost>): number {
+  const candidates = [b.updatedAt, b.publishedAt, b.createdAt];
+  for (const c of candidates) {
+    if (typeof c === 'string' && c.trim()) {
+      const parsed = Date.parse(c);
+      if (!Number.isNaN(parsed)) return parsed;
+    }
+  }
+  return typeof b.sortTimestamp === 'number' ? b.sortTimestamp : 0;
+}
+
+export function mergeCmsStores(
+  local: ServerCmsStoreData,
+  remote: ServerCmsStoreData
+): ServerCmsStoreData {
+  const normLocal = normalizeStoreShape(local);
+  const normRemote = normalizeStoreShape(remote);
+
+  // Merge deletion timestamps (latest deletion timestamp wins for each ID)
+  const deletedAtMap: Record<string, string> = { ...(normLocal.deletedAtMap || {}) };
+  for (const [id, iso] of Object.entries(normRemote.deletedAtMap || {})) {
+    const prevMs = deletedAtMap[id] ? Date.parse(deletedAtMap[id]) || 0 : -1;
+    const nextMs = Date.parse(iso) || 0;
+    if (prevMs < 0 || nextMs > prevMs) {
+      deletedAtMap[id] = iso;
+    }
+  }
+
+  // Merge blogs (latest update wins, unless deletion timestamp is strictly newer)
+  const blogMap = new Map<string, CmsBlogPost>();
+  for (const b of [...normLocal.blogs, ...normRemote.blogs]) {
+    if (!b || !b.id) continue;
+    const prev = blogMap.get(b.id);
+    if (!prev || getServerBlogTs(b) >= getServerBlogTs(prev)) {
+      blogMap.set(b.id, b);
+    }
+  }
+
+  const finalDeletedIds: string[] = [];
+  const finalDeletedMap: Record<string, string> = {};
+  for (const [id, delIso] of Object.entries(deletedAtMap)) {
+    const blog = blogMap.get(id);
+    const delMs = Date.parse(delIso) || 0;
+    const blogMs = blog ? getServerBlogTs(blog) : -1;
+    // If deleted after last blog edit (or blog is not present), keep deleted
+    if (!blog || delMs > blogMs || (delMs === 0 && !blog)) {
+      blogMap.delete(id);
+      finalDeletedIds.push(id);
+      finalDeletedMap[id] = delIso;
+    }
+  }
+
+  const catMap = new Map<string, BlogCategoryItem>();
+  for (const c of [...normLocal.categories, ...normRemote.categories]) {
+    if (!c?.slug) continue;
+    const prev = catMap.get(c.slug);
+    const nextTs = Date.parse(c.updatedAt || c.createdAt || '') || 0;
+    const prevTs = prev ? Date.parse(prev.updatedAt || prev.createdAt || '') || 0 : -1;
+    if (!prev || nextTs >= prevTs) catMap.set(c.slug, c);
+  }
+
+  const authMap = new Map<string, BlogAuthorItem>();
+  for (const a of [...normLocal.authors, ...normRemote.authors]) {
+    if (!a?.id) continue;
+    const prev = authMap.get(a.id);
+    const nextTs = Date.parse(a.updatedAt || a.createdAt || '') || 0;
+    const prevTs = prev ? Date.parse(prev.updatedAt || prev.createdAt || '') || 0 : -1;
+    if (!prev || nextTs >= prevTs) authMap.set(a.id, a);
+  }
+
+  const mediaMap = new Map<string, MediaLibraryItem>();
+  for (const m of [...normLocal.media, ...normRemote.media]) {
+    if (!m?.id) continue;
+    const prev = mediaMap.get(m.id);
+    const nextTs = Date.parse(m.createdAt || '') || 0;
+    const prevTs = prev ? Date.parse(prev.createdAt || '') || 0 : -1;
+    if (!prev || nextTs >= prevTs) mediaMap.set(m.id, m);
+  }
+
+  let settings = normLocal.settings;
+  if (normRemote.settings) {
+    if (!settings) {
+      settings = normRemote.settings;
+    } else {
+      const lTs = Date.parse(settings.updatedAt || '') || 0;
+      const rTs = Date.parse(normRemote.settings.updatedAt || '') || 0;
+      if (rTs >= lTs) settings = normRemote.settings;
+    }
+  }
+
+  return {
+    blogs: Array.from(blogMap.values()),
+    deletedBlogIds: finalDeletedIds.slice(0, 250),
+    deletedAtMap: finalDeletedMap,
+    categories: Array.from(catMap.values()),
+    authors: Array.from(authMap.values()),
+    media: Array.from(mediaMap.values()),
+    settings,
+    storeUpdatedAt: new Date().toISOString(),
+  };
+}
+
+export function writeUploadedFileCache(filename: string, buffer: Buffer): {
+  filePath: string;
+  mimeType: string;
+} | null {
+  if (!/^[a-zA-Z0-9._-]{4,140}$/.test(filename) || filename.includes('..')) {
+    return null;
+  }
+  const ext = path.extname(filename).toLowerCase();
+  const mimeMap: Record<string, string> = {
+    '.jpg': 'image/jpeg',
+    '.jpeg': 'image/jpeg',
+    '.png': 'image/png',
+    '.webp': 'image/webp',
+    '.gif': 'image/gif',
+  };
+  const mimeType = mimeMap[ext];
+  if (!mimeType) return null;
+  ensureCmsDirs();
+  const filePath = path.join(CMS_UPLOADS_DIR, filename);
+  if (!filePath.startsWith(CMS_UPLOADS_DIR + path.sep)) return null;
+  fs.writeFileSync(filePath, buffer);
+  return { filePath, mimeType };
 }
 
 export function getHiddenBlogIds(
@@ -463,6 +633,9 @@ export function upsertServerBlog(
 
   store.blogs = [saved, ...store.blogs.filter((b) => b.id !== cleanSlug)];
   store.deletedBlogIds = store.deletedBlogIds.filter((delId) => delId !== cleanSlug);
+  if (store.deletedAtMap) {
+    delete store.deletedAtMap[cleanSlug];
+  }
   writeCmsStore(store);
   return saved;
 }
@@ -489,6 +662,11 @@ export function updateServerBlogStatus(
     store.deletedBlogIds = store.deletedBlogIds.filter(
       (delId) => delId !== existing.id && delId !== existing.slug && delId !== id
     );
+    if (store.deletedAtMap) {
+      delete store.deletedAtMap[existing.id];
+      if (existing.slug) delete store.deletedAtMap[existing.slug];
+      delete store.deletedAtMap[id];
+    }
     writeCmsStore(store);
     return updated;
   }
@@ -503,8 +681,14 @@ export function deleteServerBlog(id: string): void {
   const cleanId = String(id || '').trim();
   const store = readCmsStore();
   store.blogs = store.blogs.filter((b) => b.id !== cleanId && b.slug !== cleanId);
-  if (cleanId && !store.deletedBlogIds.includes(cleanId)) {
-    store.deletedBlogIds = [cleanId, ...store.deletedBlogIds].slice(0, 200);
+  if (cleanId) {
+    if (!store.deletedBlogIds.includes(cleanId)) {
+      store.deletedBlogIds = [cleanId, ...store.deletedBlogIds].slice(0, 200);
+    }
+    store.deletedAtMap = {
+      ...(store.deletedAtMap || {}),
+      [cleanId]: new Date().toISOString(),
+    };
   }
   writeCmsStore(store);
 }

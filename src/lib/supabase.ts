@@ -9,8 +9,15 @@ function resolveValidSupabaseUrl(raw: unknown): string {
     try {
       const parsed = new URL(candidate);
       if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
-        const cleanPath = parsed.pathname.replace(/\/rest\/v1\/?$/i, '').replace(/\/+$/, '');
-        return `${parsed.origin}${cleanPath}`;
+        // Auto-extract API origin if a Supabase Dashboard URL was pasted into env vars
+        const dashboardMatch = parsed.pathname.match(/^\/dashboard\/project\/([a-z0-9_-]+)/i);
+        if (parsed.hostname.toLowerCase().endsWith('supabase.com') && dashboardMatch?.[1]) {
+          return `https://${dashboardMatch[1].toLowerCase()}.supabase.co`;
+        }
+        if (parsed.hostname.toLowerCase() === 'supabase.com') {
+          return DEFAULT_SUPABASE_URL;
+        }
+        return parsed.origin;
       }
     } catch {
       // Fall back to default URL below
