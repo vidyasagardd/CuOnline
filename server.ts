@@ -27,7 +27,16 @@ import {
   upsertServerAuthor,
   upsertServerBlog,
   upsertServerCategory,
+  writeCmsStore,
+  type ServerCmsStoreData,
 } from './src/server/cmsFileStore.ts';
+import type {
+  BlogAuthorItem,
+  BlogCategoryItem,
+  CmsBlogPost,
+  CmsSettingsDoc,
+  MediaLibraryItem,
+} from './src/types/cms.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -220,25 +229,61 @@ async function fetchPublicBlogsForSeo(): Promise<SeoBlogDoc[]> {
       faqs: b.faqs,
     }));
 
+  const supaPublic = await readSupabasePublicCms();
+  const supaPublished: SeoBlogDoc[] = supaPublic.blogs.map((b) => ({
+    id: b.id,
+    slug: b.slug || b.id,
+    title: b.title,
+    category: b.category,
+    categorySlug: b.categorySlug || slugifyServer(b.category),
+    date: b.date,
+    author: b.author,
+    excerpt: b.excerpt,
+    featuredImage: b.featuredImage,
+    metaTitle: b.metaTitle,
+    metaDescription: b.metaDescription,
+    canonicalUrl: b.canonicalUrl,
+    robotsMeta: b.robotsMeta,
+    ogTitle: b.ogTitle,
+    ogDescription: b.ogDescription,
+    ogImage: b.ogImage,
+    publishedAt: b.publishedAt,
+    updatedAt: b.updatedAt,
+    faqs: b.faqs,
+  }));
+
   const mergeWithServerAndDefaults = (firestoreBlogs: SeoBlogDoc[]): SeoBlogDoc[] => {
     const mergedMap = new Map<string, SeoBlogDoc>();
-    for (const d of defaults) mergedMap.set(d.id, d);
-    for (const fsBlog of firestoreBlogs) mergedMap.set(fsBlog.id, fsBlog);
+    const sourceTag = new Map<string, 'default' | 'cloud'>();
+    for (const d of defaults) {
+      mergedMap.set(d.id, d);
+      sourceTag.set(d.id, 'default');
+    }
+    const upsertCloud = (candidate: SeoBlogDoc) => {
+      const existing = mergedMap.get(candidate.id);
+      if (!existing || sourceTag.get(candidate.id) === 'default') {
+        mergedMap.set(candidate.id, candidate);
+        sourceTag.set(candidate.id, 'cloud');
+        return;
+      }
+      const nextTs = Date.parse(candidate.updatedAt || candidate.publishedAt || '') || 0;
+      const curTs = Date.parse(existing.updatedAt || existing.publishedAt || '') || 0;
+      if (nextTs > curTs) {
+        mergedMap.set(candidate.id, candidate);
+      }
+    };
+    for (const fsBlog of firestoreBlogs) upsertCloud(fsBlog);
+    for (const sbBlog of supaPublished) upsertCloud(sbBlog);
     for (const srvBlog of serverPublished) {
       const existing = mergedMap.get(srvBlog.id);
-      if (!existing) {
+      if (!existing || sourceTag.get(srvBlog.id) === 'default') {
         mergedMap.set(srvBlog.id, srvBlog);
-        continue;
-      }
-      const existingIsFirestore = firestoreBlogs.some((f) => f.id === srvBlog.id);
-      if (existingIsFirestore) {
+      } else {
         const srvTs = Date.parse(srvBlog.updatedAt || srvBlog.publishedAt || '') || 0;
-        const fsTs = Date.parse(existing.updatedAt || existing.publishedAt || '') || 0;
-        if (srvTs > fsTs + 2000) {
+        const cloudTs = Date.parse(existing.updatedAt || existing.publishedAt || '') || 0;
+        if (srvTs > cloudTs + 2000) {
           mergedMap.set(srvBlog.id, srvBlog);
         }
-      } else {
-        mergedMap.set(srvBlog.id, srvBlog);
       }
     }
     return Array.from(mergedMap.values());
@@ -338,9 +383,16 @@ async function fetchPublicBlogsForSeo(): Promise<SeoBlogDoc[]> {
   }
 }
 
+interface VerifiedAdminSession {
+  uid: string;
+  email: string;
+  provider: 'firebase' | 'supabase';
+  token: string;
+}
+
 async function verifyAdminRequest(
   req: Request
-): Promise<{ uid: string; email: string } | null> {
+): Promise<VerifiedAdminSession | null> {
   const header = req.headers.authorization || '';
   const match = header.match(/^Bearer\s+(.+)$/i);
   if (!match) return null;
@@ -354,7 +406,7 @@ async function verifyAdminRequest(
       if (decoded.email_verified && decoded.email) {
         const emailLower = decoded.email.toLowerCase();
         if (isPrimaryAdminEmailServer(emailLower)) {
-          return { uid: decoded.uid, email: emailLower };
+          return { uid: decoded.uid, email: emailLower, provider: 'firebase', token };
         }
       }
     } catch {
@@ -391,7 +443,7 @@ async function verifyAdminRequest(
       (user.app_metadata?.approved_by_owner === true &&
         user.app_metadata?.role === 'cms_admin');
     if (user.id && emailLower && isConfirmed && isAuthorizedAdmin) {
-      return { uid: user.id, email: emailLower };
+      return { uid: user.id, email: emailLower, provider: 'supabase', token };
     }
     return null;
   } catch {
@@ -405,6 +457,199 @@ function getServerSupabaseClient() {
   return createClient(SUPABASE_URL, raw, {
     auth: { persistSession: false, autoRefreshToken: false },
   });
+}
+
+function getPublicSupabaseClient() {
+  return createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, {
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
+}
+
+function getSupabaseCmsWriterClient(adminUser: VerifiedAdminSession) {
+  const serviceClient = getServerSupabaseClient();
+  if (serviceClient) return serviceClient;
+  if (adminUser.provider === 'supabase' && adminUser.token) {
+    return createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, {
+      global: { headers: { Authorization: `Bearer ${adminUser.token}` } },
+      auth: { persistSession: false, autoRefreshToken: false },
+    });
+  }
+  return null;
+}
+
+async function readSupabasePublicCms(): Promise<{
+  blogs: CmsBlogPost[];
+  categories: BlogCategoryItem[];
+  authors: BlogAuthorItem[];
+  settings: CmsSettingsDoc | null;
+  tableReady: boolean;
+}> {
+  const client = getServerSupabaseClient() || getPublicSupabaseClient();
+  try {
+    const [postsRes, metaRes] = await Promise.all([
+      client.from('cms_posts').select('data').eq('status', 'published'),
+      client.from('cms_meta').select('key, data').in('key', ['categories', 'authors', 'settings']),
+    ]);
+    if (postsRes.error) {
+      return { blogs: [], categories: [], authors: [], settings: null, tableReady: false };
+    }
+    const blogs = (postsRes.data || [])
+      .map((r: { data?: unknown }) => r.data as CmsBlogPost | undefined)
+      .filter((b): b is CmsBlogPost => Boolean(b && b.id && b.title));
+    let categories: BlogCategoryItem[] = [];
+    let authors: BlogAuthorItem[] = [];
+    let settings: CmsSettingsDoc | null = null;
+    if (!metaRes.error && Array.isArray(metaRes.data)) {
+      for (const row of metaRes.data as Array<{ key: string; data: unknown }>) {
+        if (row.key === 'categories' && Array.isArray(row.data)) {
+          categories = row.data as BlogCategoryItem[];
+        } else if (row.key === 'authors' && Array.isArray(row.data)) {
+          authors = row.data as BlogAuthorItem[];
+        } else if (row.key === 'settings' && row.data && typeof row.data === 'object' && 'universityName' in row.data) {
+          settings = row.data as CmsSettingsDoc;
+        }
+      }
+    }
+    return { blogs, categories, authors, settings, tableReady: true };
+  } catch {
+    return { blogs: [], categories: [], authors: [], settings: null, tableReady: false };
+  }
+}
+
+async function loadAdminCmsWithSupabase(
+  adminUser: VerifiedAdminSession
+): Promise<{ store: ServerCmsStoreData; supabaseCmsReady: boolean }> {
+  const localStore = readCmsStore();
+  const writer = getSupabaseCmsWriterClient(adminUser);
+  if (!writer) {
+    return { store: localStore, supabaseCmsReady: false };
+  }
+  try {
+    const [postsRes, metaRes] = await Promise.all([
+      writer.from('cms_posts').select('data'),
+      writer.from('cms_meta').select('key, data'),
+    ]);
+    if (postsRes.error) {
+      return { store: localStore, supabaseCmsReady: false };
+    }
+    const mergedBlogs = new Map<string, CmsBlogPost>();
+    for (const b of localStore.blogs) mergedBlogs.set(b.id, b);
+    for (const row of (postsRes.data || []) as Array<{ data?: CmsBlogPost }>) {
+      const sbBlog = row.data;
+      if (!sbBlog || !sbBlog.id) continue;
+      const prev = mergedBlogs.get(sbBlog.id);
+      const sbTs = Date.parse(sbBlog.updatedAt || sbBlog.publishedAt || sbBlog.createdAt || '') || 0;
+      const prevTs = prev ? Date.parse(prev.updatedAt || prev.publishedAt || prev.createdAt || '') || 0 : -1;
+      if (!prev || sbTs >= prevTs) {
+        mergedBlogs.set(sbBlog.id, sbBlog);
+      }
+    }
+
+    let categories = [...localStore.categories];
+    let authors = [...localStore.authors];
+    let media = [...localStore.media];
+    let settings = localStore.settings;
+
+    if (!metaRes.error && Array.isArray(metaRes.data)) {
+      for (const row of metaRes.data as Array<{ key: string; data: unknown }>) {
+        if (row.key === 'categories' && Array.isArray(row.data) && row.data.length > 0) {
+          const bySlug = new Map<string, BlogCategoryItem>();
+          for (const c of categories) bySlug.set(c.slug, c);
+          for (const c of row.data as BlogCategoryItem[]) bySlug.set(c.slug, c);
+          categories = Array.from(bySlug.values());
+        } else if (row.key === 'authors' && Array.isArray(row.data) && row.data.length > 0) {
+          const byId = new Map<string, BlogAuthorItem>();
+          for (const a of authors) byId.set(a.id, a);
+          for (const a of row.data as BlogAuthorItem[]) byId.set(a.id, a);
+          authors = Array.from(byId.values());
+        } else if (row.key === 'media' && Array.isArray(row.data) && row.data.length > 0) {
+          const byId = new Map<string, MediaLibraryItem>();
+          for (const m of media) byId.set(m.id, m);
+          for (const m of row.data as MediaLibraryItem[]) byId.set(m.id, m);
+          media = Array.from(byId.values());
+        } else if (row.key === 'settings' && row.data && typeof row.data === 'object' && 'universityName' in row.data) {
+          settings = row.data as CmsSettingsDoc;
+        }
+      }
+    }
+
+    const combined: ServerCmsStoreData = {
+      blogs: Array.from(mergedBlogs.values()),
+      categories,
+      authors,
+      media,
+      settings,
+    };
+    writeCmsStore(combined);
+    return { store: combined, supabaseCmsReady: true };
+  } catch {
+    return { store: localStore, supabaseCmsReady: false };
+  }
+}
+
+async function syncBlogToSupabase(
+  adminUser: VerifiedAdminSession,
+  blog: CmsBlogPost
+): Promise<boolean> {
+  const writer = getSupabaseCmsWriterClient(adminUser);
+  if (!writer) return false;
+  try {
+    const { error } = await writer.from('cms_posts').upsert(
+      {
+        id: blog.id,
+        slug: blog.slug || blog.id,
+        status: blog.status,
+        data: blog,
+        updated_at: new Date().toISOString(),
+        updated_by: adminUser.email,
+      },
+      { onConflict: 'id' }
+    );
+    return !error;
+  } catch {
+    return false;
+  }
+}
+
+async function deleteBlogFromSupabase(
+  adminUser: VerifiedAdminSession,
+  id: string
+): Promise<boolean> {
+  const writer = getSupabaseCmsWriterClient(adminUser);
+  if (!writer) return false;
+  try {
+    const { error } = await writer.from('cms_posts').delete().eq('id', id);
+    return !error;
+  } catch {
+    return false;
+  }
+}
+
+async function syncMetaToSupabase(
+  adminUser: VerifiedAdminSession,
+  key: 'categories' | 'authors' | 'media' | 'settings',
+  data: unknown
+): Promise<boolean> {
+  const writer = getSupabaseCmsWriterClient(adminUser);
+  if (!writer) return false;
+  try {
+    const sanitizedData =
+      key === 'authors' && Array.isArray(data)
+        ? (data as BlogAuthorItem[]).map(({ email: _omit, ...publicAuthor }) => publicAuthor)
+        : data;
+    const { error } = await writer.from('cms_meta').upsert(
+      {
+        key,
+        data: sanitizedData,
+        updated_at: new Date().toISOString(),
+        updated_by: adminUser.email,
+      },
+      { onConflict: 'key' }
+    );
+    return !error;
+  } catch {
+    return false;
+  }
 }
 
 function escapeHtmlAttr(str: string): string {
@@ -743,7 +988,20 @@ async function startServer(): Promise<void> {
           height,
           uploadedByUid: adminUser.uid,
         });
-        res.status(200).json({ item });
+        const durableUrl =
+          rawData.startsWith('data:image/') && rawData.length <= 240_000 ? rawData : item.url;
+        const durableItem: MediaLibraryItem = { ...item, url: durableUrl };
+        if (durableUrl !== item.url) {
+          const storeNow = readCmsStore();
+          storeNow.media = [durableItem, ...storeNow.media.filter((m) => m.id !== item.id)];
+          writeCmsStore(storeNow);
+        }
+        const supabasePersisted = await syncMetaToSupabase(
+          adminUser,
+          'media',
+          readCmsStore().media.filter((m) => !m.url.startsWith('/cms-uploads/'))
+        );
+        res.status(200).json({ item: durableItem, supabasePersisted });
       } catch (err) {
         res.status(400).json({
           error: err instanceof Error ? err.message : 'Unable to process image upload.',
@@ -759,13 +1017,37 @@ async function startServer(): Promise<void> {
   });
 
   // Public CMS read endpoint (strictly published blogs + categories + authors + settings)
-  app.get('/api/cms/public', (_req: Request, res: Response) => {
+  app.get('/api/cms/public', async (_req: Request, res: Response) => {
     const store = readCmsStore();
+    const supa = await readSupabasePublicCms();
+
+    const blogMap = new Map<string, CmsBlogPost>();
+    for (const b of store.blogs.filter((p) => p.status === 'published')) {
+      blogMap.set(b.id, b);
+    }
+    for (const b of supa.blogs) {
+      const prev = blogMap.get(b.id);
+      const bTs = Date.parse(b.updatedAt || b.publishedAt || b.createdAt || '') || 0;
+      const pTs = prev ? Date.parse(prev.updatedAt || prev.publishedAt || prev.createdAt || '') || 0 : -1;
+      if (!prev || bTs >= pTs) {
+        blogMap.set(b.id, b);
+      }
+    }
+
+    const catMap = new Map<string, BlogCategoryItem>();
+    for (const c of store.categories) catMap.set(c.slug, c);
+    for (const c of supa.categories) catMap.set(c.slug, c);
+
+    const authMap = new Map<string, BlogAuthorItem>();
+    for (const a of store.authors) authMap.set(a.id, a);
+    for (const a of supa.authors) authMap.set(a.id, a);
+
     res.status(200).json({
-      blogs: store.blogs.filter((b) => b.status === 'published'),
-      categories: store.categories,
-      authors: store.authors,
-      settings: store.settings,
+      blogs: Array.from(blogMap.values()),
+      categories: Array.from(catMap.values()),
+      authors: Array.from(authMap.values()),
+      settings: supa.settings || store.settings,
+      supabaseCmsReady: supa.tableReady,
     });
   });
 
@@ -776,8 +1058,8 @@ async function startServer(): Promise<void> {
       res.status(401).json({ error: 'Unauthorized: Valid verified Admin token required.' });
       return;
     }
-    const store = readCmsStore();
-    res.status(200).json(store);
+    const { store, supabaseCmsReady } = await loadAdminCmsWithSupabase(adminUser);
+    res.status(200).json({ ...store, supabaseCmsReady });
   });
 
   app.get('/api/admin/cms/check-slug/:slug', async (req: Request, res: Response) => {
@@ -792,9 +1074,16 @@ async function startServer(): Promise<void> {
       return;
     }
     const store = readCmsStore();
-    const exists =
+    let exists =
       BLOG_ARTICLES_LIST.some((b) => b.id === clean) ||
       store.blogs.some((b) => b.id === clean || b.slug === clean);
+    if (!exists) {
+      const writer = getSupabaseCmsWriterClient(adminUser);
+      if (writer) {
+        const { data } = await writer.from('cms_posts').select('id').eq('slug', clean).limit(1);
+        if (Array.isArray(data) && data.length > 0) exists = true;
+      }
+    }
     res.status(200).json({ exists });
   });
 
@@ -806,7 +1095,8 @@ async function startServer(): Promise<void> {
     }
     try {
       const saved = upsertServerBlog(req.body || {}, adminUser.uid);
-      res.status(200).json({ blog: saved });
+      const supabasePersisted = await syncBlogToSupabase(adminUser, saved);
+      res.status(200).json({ blog: saved, supabasePersisted });
     } catch (err) {
       res.status(400).json({
         error: err instanceof Error ? err.message : 'Unable to save blog post.',
@@ -831,7 +1121,8 @@ async function startServer(): Promise<void> {
         res.status(404).json({ error: 'Blog post not found.' });
         return;
       }
-      res.status(200).json({ blog: updated });
+      const supabasePersisted = await syncBlogToSupabase(adminUser, updated);
+      res.status(200).json({ blog: updated, supabasePersisted });
     } catch (err) {
       res.status(400).json({
         error: err instanceof Error ? err.message : 'Unable to update blog status.',
@@ -845,8 +1136,10 @@ async function startServer(): Promise<void> {
       res.status(401).json({ error: 'Unauthorized: Admin sign-in is required.' });
       return;
     }
-    deleteServerBlog(String(req.params.id || ''));
-    res.status(200).json({ ok: true });
+    const targetId = String(req.params.id || '');
+    deleteServerBlog(targetId);
+    const supabasePersisted = await deleteBlogFromSupabase(adminUser, targetId);
+    res.status(200).json({ ok: true, supabasePersisted });
   });
 
   app.post('/api/admin/cms/categories', async (req: Request, res: Response) => {
@@ -862,7 +1155,12 @@ async function startServer(): Promise<void> {
         slug: req.body?.slug ? String(req.body.slug) : undefined,
         description: req.body?.description ? String(req.body.description) : '',
       });
-      res.status(200).json({ category });
+      const supabasePersisted = await syncMetaToSupabase(
+        adminUser,
+        'categories',
+        readCmsStore().categories
+      );
+      res.status(200).json({ category, supabasePersisted });
     } catch (err) {
       res.status(400).json({
         error: err instanceof Error ? err.message : 'Unable to save category.',
@@ -877,7 +1175,12 @@ async function startServer(): Promise<void> {
       return;
     }
     deleteServerCategory(String(req.params.id || ''));
-    res.status(200).json({ ok: true });
+    const supabasePersisted = await syncMetaToSupabase(
+      adminUser,
+      'categories',
+      readCmsStore().categories
+    );
+    res.status(200).json({ ok: true, supabasePersisted });
   });
 
   app.post('/api/admin/cms/authors', async (req: Request, res: Response) => {
@@ -895,7 +1198,12 @@ async function startServer(): Promise<void> {
         email: req.body?.email ? String(req.body.email) : '',
         avatarUrl: req.body?.avatarUrl ? String(req.body.avatarUrl) : '',
       });
-      res.status(200).json({ author });
+      const supabasePersisted = await syncMetaToSupabase(
+        adminUser,
+        'authors',
+        readCmsStore().authors
+      );
+      res.status(200).json({ author, supabasePersisted });
     } catch (err) {
       res.status(400).json({
         error: err instanceof Error ? err.message : 'Unable to save author.',
@@ -910,7 +1218,12 @@ async function startServer(): Promise<void> {
       return;
     }
     deleteServerAuthor(String(req.params.id || ''));
-    res.status(200).json({ ok: true });
+    const supabasePersisted = await syncMetaToSupabase(
+      adminUser,
+      'authors',
+      readCmsStore().authors
+    );
+    res.status(200).json({ ok: true, supabasePersisted });
   });
 
   app.post('/api/admin/cms/media/url', async (req: Request, res: Response) => {
@@ -926,7 +1239,12 @@ async function startServer(): Promise<void> {
         altText: String(req.body?.altText || ''),
         uploadedByUid: adminUser.uid,
       });
-      res.status(200).json({ item });
+      const supabasePersisted = await syncMetaToSupabase(
+        adminUser,
+        'media',
+        readCmsStore().media.filter((m) => !m.url.startsWith('/cms-uploads/'))
+      );
+      res.status(200).json({ item, supabasePersisted });
     } catch (err) {
       res.status(400).json({
         error: err instanceof Error ? err.message : 'Unable to save media URL.',
@@ -941,7 +1259,12 @@ async function startServer(): Promise<void> {
       return;
     }
     deleteServerMediaItem(String(req.params.id || ''));
-    res.status(200).json({ ok: true });
+    const supabasePersisted = await syncMetaToSupabase(
+      adminUser,
+      'media',
+      readCmsStore().media.filter((m) => !m.url.startsWith('/cms-uploads/'))
+    );
+    res.status(200).json({ ok: true, supabasePersisted });
   });
 
   app.put('/api/admin/cms/settings', async (req: Request, res: Response) => {
@@ -952,7 +1275,8 @@ async function startServer(): Promise<void> {
     }
     try {
       const settings = saveServerCmsSettings(req.body || {});
-      res.status(200).json({ settings });
+      const supabasePersisted = await syncMetaToSupabase(adminUser, 'settings', settings);
+      res.status(200).json({ settings, supabasePersisted });
     } catch (err) {
       res.status(400).json({
         error: err instanceof Error ? err.message : 'Unable to save settings.',

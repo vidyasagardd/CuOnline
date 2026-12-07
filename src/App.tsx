@@ -42,6 +42,7 @@ import {
   subscribeMediaLibrary,
   subscribePublicPublishedBlogs,
   syncLocalCmsToFirestore,
+  syncLocalCmsToSupabase,
 } from './services/cmsService';
 import { BLOG_ARTICLES_LIST } from './data/landingPagesData';
 import type {
@@ -382,6 +383,9 @@ export default function App() {
     }
     if (hasFirebaseAuth) {
       void syncLocalCmsToFirestore();
+    }
+    if (hasSupabaseAuth) {
+      void syncLocalCmsToSupabase();
     }
     const unsubAllBlogs = subscribeAdminAllBlogs(setAdminBlogs);
     const unsubMedia = subscribeMediaLibrary(setMediaItems);

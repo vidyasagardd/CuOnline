@@ -22,7 +22,7 @@ import {
   isPrimaryAdminEmail,
   storage,
 } from '../firebase';
-import { supabase } from '../lib/supabase';
+import { supabase, supabasePublicLeads } from '../lib/supabase';
 import type {
   BlogAuthorItem,
   BlogCategoryItem,
@@ -211,6 +211,107 @@ function getBlogVersionTimestamp(blog: Partial<CmsBlogPost>): number {
 }
 
 const serverCmsListeners = new Set<() => void>();
+let supabaseCmsReadyState: boolean | null = null;
+const supabaseCmsReadyListeners = new Set<(ready: boolean | null) => void>();
+
+export function getSupabaseCmsReady(): boolean | null {
+  return supabaseCmsReadyState;
+}
+
+export function subscribeSupabaseCmsReady(
+  listener: (ready: boolean | null) => void
+): () => void {
+  supabaseCmsReadyListeners.add(listener);
+  listener(supabaseCmsReadyState);
+  return () => {
+    supabaseCmsReadyListeners.delete(listener);
+  };
+}
+
+function setSupabaseCmsReady(ready: boolean | null): void {
+  if (supabaseCmsReadyState === ready) return;
+  supabaseCmsReadyState = ready;
+  for (const listener of supabaseCmsReadyListeners) {
+    try {
+      listener(ready);
+    } catch {
+      // Ignore individual listener errors
+    }
+  }
+}
+
+function isMissingSupabaseCmsTableError(err: { code?: string; message?: string } | null): boolean {
+  if (!err) return false;
+  const code = String(err.code || '').toUpperCase();
+  const msg = String(err.message || '').toLowerCase();
+  return (
+    code === '42P01' ||
+    code === 'PGRST205' ||
+    msg.includes('does not exist') ||
+    msg.includes('schema cache')
+  );
+}
+
+function sanitizeAuthorsForPublicMeta(authors: BlogAuthorItem[]): BlogAuthorItem[] {
+  return authors.map((a) => ({
+    id: a.id,
+    name: a.name,
+    slug: a.slug,
+    role: a.role,
+    bio: a.bio,
+    avatarUrl: a.avatarUrl,
+    fromFirestore: a.fromFirestore,
+    createdAt: a.createdAt,
+    updatedAt: a.updatedAt,
+  }));
+}
+
+function mergeBlogsIntoCache(incoming: CmsBlogPost[], onlyPublished = false): void {
+  if (!Array.isArray(incoming) || incoming.length === 0) return;
+  const merged = new Map<string, CmsBlogPost>();
+  for (const existing of serverCmsCache.blogs) {
+    merged.set(existing.id, existing);
+  }
+  for (const b of incoming) {
+    if (!b?.id) continue;
+    if (onlyPublished && b.status !== 'published') continue;
+    const prev = merged.get(b.id);
+    if (!prev || getBlogVersionTimestamp(b) >= getBlogVersionTimestamp(prev)) {
+      merged.set(b.id, b);
+    }
+  }
+  serverCmsCache.blogs = Array.from(merged.values());
+}
+
+function mergeCategoriesIntoCache(incoming: BlogCategoryItem[]): void {
+  if (!Array.isArray(incoming) || incoming.length === 0) return;
+  const bySlug = new Map<string, BlogCategoryItem>();
+  for (const c of serverCmsCache.categories) bySlug.set(c.slug, c);
+  for (const c of incoming) {
+    if (c?.slug) bySlug.set(c.slug, c);
+  }
+  serverCmsCache.categories = Array.from(bySlug.values());
+}
+
+function mergeAuthorsIntoCache(incoming: BlogAuthorItem[]): void {
+  if (!Array.isArray(incoming) || incoming.length === 0) return;
+  const byId = new Map<string, BlogAuthorItem>();
+  for (const a of serverCmsCache.authors) byId.set(a.id, a);
+  for (const a of incoming) {
+    if (a?.id) byId.set(a.id, a);
+  }
+  serverCmsCache.authors = Array.from(byId.values());
+}
+
+function mergeMediaIntoCache(incoming: MediaLibraryItem[]): void {
+  if (!Array.isArray(incoming) || incoming.length === 0) return;
+  const byId = new Map<string, MediaLibraryItem>();
+  for (const m of serverCmsCache.media) byId.set(m.id, m);
+  for (const m of incoming) {
+    if (m?.id) byId.set(m.id, m);
+  }
+  serverCmsCache.media = Array.from(byId.values());
+}
 
 function emitServerCmsChange(): void {
   writeLocalCmsBackup(serverCmsCache);
@@ -233,47 +334,71 @@ function subscribeServerCache(listener: () => void): () => void {
 let publicHydratePromise: Promise<void> | null = null;
 async function hydratePublicServerCms(force = false): Promise<void> {
   if (!force && publicHydratePromise) return publicHydratePromise;
-  publicHydratePromise = fetch('/api/cms/public')
-    .then(async (res) => {
-      if (!res.ok) return;
-      const data = (await res.json()) as Partial<ServerCmsCache>;
-      if (Array.isArray(data.blogs)) {
-        const published = data.blogs.filter((b) => b.status === 'published');
-        const merged = new Map<string, CmsBlogPost>();
-        for (const existing of serverCmsCache.blogs) {
-          merged.set(existing.id, existing);
+  publicHydratePromise = (async () => {
+    try {
+      const res = await fetch('/api/cms/public');
+      if (res.ok) {
+        const data = (await res.json()) as Partial<ServerCmsCache> & {
+          supabaseCmsReady?: boolean;
+        };
+        if (typeof data.supabaseCmsReady === 'boolean') {
+          setSupabaseCmsReady(data.supabaseCmsReady);
         }
-        for (const b of published) {
-          const prev = merged.get(b.id);
-          if (!prev || getBlogVersionTimestamp(b) >= getBlogVersionTimestamp(prev)) {
-            merged.set(b.id, b);
+        if (Array.isArray(data.blogs)) {
+          mergeBlogsIntoCache(data.blogs, true);
+        }
+        if (Array.isArray(data.categories)) {
+          mergeCategoriesIntoCache(data.categories);
+        }
+        if (Array.isArray(data.authors)) {
+          mergeAuthorsIntoCache(data.authors);
+        }
+        if (data.settings) {
+          serverCmsCache.settings = data.settings;
+        }
+      }
+    } catch {
+      // Continue to direct Supabase fallback
+    }
+
+    // Direct Supabase public read fallback (works even across cold containers / CDN)
+    try {
+      const { data: postRows, error: postErr } = await supabasePublicLeads
+        .from('cms_posts')
+        .select('data')
+        .eq('status', 'published');
+
+      if (!postErr) {
+        setSupabaseCmsReady(true);
+        const sbBlogs = (postRows || [])
+          .map((row) => row?.data as CmsBlogPost | undefined)
+          .filter((b): b is CmsBlogPost => Boolean(b?.id && b?.slug));
+        mergeBlogsIntoCache(sbBlogs, true);
+
+        const { data: metaRows } = await supabasePublicLeads
+          .from('cms_meta')
+          .select('key,data')
+          .in('key', ['categories', 'authors', 'settings']);
+        for (const row of metaRows || []) {
+          if (row.key === 'categories' && Array.isArray(row.data)) {
+            mergeCategoriesIntoCache(row.data as BlogCategoryItem[]);
+          } else if (row.key === 'authors' && Array.isArray(row.data)) {
+            mergeAuthorsIntoCache(row.data as BlogAuthorItem[]);
+          } else if (row.key === 'settings' && row.data && typeof row.data === 'object') {
+            serverCmsCache.settings = row.data as CmsSettingsDoc;
           }
         }
-        serverCmsCache.blogs = Array.from(merged.values());
+      } else if (isMissingSupabaseCmsTableError(postErr)) {
+        setSupabaseCmsReady(false);
       }
-      if (Array.isArray(data.categories) && data.categories.length > 0) {
-        const bySlug = new Map<string, BlogCategoryItem>();
-        for (const c of serverCmsCache.categories) bySlug.set(c.slug, c);
-        for (const c of data.categories) bySlug.set(c.slug, c);
-        serverCmsCache.categories = Array.from(bySlug.values());
-      }
-      if (Array.isArray(data.authors) && data.authors.length > 0) {
-        const byId = new Map<string, BlogAuthorItem>();
-        for (const a of serverCmsCache.authors) byId.set(a.id, a);
-        for (const a of data.authors) byId.set(a.id, a);
-        serverCmsCache.authors = Array.from(byId.values());
-      }
-      if (data.settings) {
-        serverCmsCache.settings = data.settings;
-      }
-      emitServerCmsChange();
-    })
-    .catch(() => {
+    } catch {
       // Graceful offline fallback
-    })
-    .finally(() => {
-      publicHydratePromise = null;
-    });
+    }
+
+    emitServerCmsChange();
+  })().finally(() => {
+    publicHydratePromise = null;
+  });
   return publicHydratePromise;
 }
 
@@ -306,49 +431,157 @@ async function getCmsAdminSession(
 async function hydrateAdminServerCms(): Promise<void> {
   try {
     const session = await getCmsAdminSession();
-    const res = await fetch('/api/admin/cms/bootstrap', {
-      headers: { Authorization: session.authHeader },
-    });
-    if (!res.ok) return;
-    const data = (await res.json()) as Partial<ServerCmsCache>;
-    if (Array.isArray(data.blogs)) {
-      const byId = new Map<string, CmsBlogPost>();
-      for (const localBlog of serverCmsCache.blogs) {
-        byId.set(localBlog.id, localBlog);
-      }
-      for (const srvBlog of data.blogs) {
-        const prev = byId.get(srvBlog.id);
-        if (!prev || getBlogVersionTimestamp(srvBlog) >= getBlogVersionTimestamp(prev)) {
-          byId.set(srvBlog.id, srvBlog);
+    try {
+      const res = await fetch('/api/admin/cms/bootstrap', {
+        headers: { Authorization: session.authHeader },
+      });
+      if (res.ok) {
+        const data = (await res.json()) as Partial<ServerCmsCache> & {
+          supabaseCmsReady?: boolean;
+        };
+        if (typeof data.supabaseCmsReady === 'boolean') {
+          setSupabaseCmsReady(data.supabaseCmsReady);
         }
+        if (Array.isArray(data.blogs)) mergeBlogsIntoCache(data.blogs, false);
+        if (Array.isArray(data.categories)) mergeCategoriesIntoCache(data.categories);
+        if (Array.isArray(data.authors)) mergeAuthorsIntoCache(data.authors);
+        if (Array.isArray(data.media)) mergeMediaIntoCache(data.media);
+        if (data.settings) serverCmsCache.settings = data.settings;
       }
-      serverCmsCache.blogs = Array.from(byId.values());
+    } catch {
+      // Continue to direct Supabase admin hydrate
     }
-    if (Array.isArray(data.categories) && data.categories.length > 0) {
-      const bySlug = new Map<string, BlogCategoryItem>();
-      for (const c of serverCmsCache.categories) bySlug.set(c.slug, c);
-      for (const c of data.categories) bySlug.set(c.slug, c);
-      serverCmsCache.categories = Array.from(bySlug.values());
+
+    // Direct Supabase admin hydration when Supabase session is active
+    const { data: sbSessionData } = await supabase.auth.getSession();
+    if (sbSessionData.session?.access_token) {
+      const { data: postRows, error: postErr } = await supabase
+        .from('cms_posts')
+        .select('data');
+      if (!postErr) {
+        setSupabaseCmsReady(true);
+        const sbBlogs = (postRows || [])
+          .map((row) => row?.data as CmsBlogPost | undefined)
+          .filter((b): b is CmsBlogPost => Boolean(b?.id && b?.slug));
+        mergeBlogsIntoCache(sbBlogs, false);
+
+        const { data: metaRows } = await supabase
+          .from('cms_meta')
+          .select('key,data')
+          .in('key', ['categories', 'authors', 'media', 'settings']);
+        for (const row of metaRows || []) {
+          if (row.key === 'categories' && Array.isArray(row.data)) {
+            mergeCategoriesIntoCache(row.data as BlogCategoryItem[]);
+          } else if (row.key === 'authors' && Array.isArray(row.data)) {
+            mergeAuthorsIntoCache(row.data as BlogAuthorItem[]);
+          } else if (row.key === 'media' && Array.isArray(row.data)) {
+            mergeMediaIntoCache(row.data as MediaLibraryItem[]);
+          } else if (row.key === 'settings' && row.data && typeof row.data === 'object') {
+            serverCmsCache.settings = row.data as CmsSettingsDoc;
+          }
+        }
+      } else if (isMissingSupabaseCmsTableError(postErr)) {
+        setSupabaseCmsReady(false);
+      }
     }
-    if (Array.isArray(data.authors) && data.authors.length > 0) {
-      const byId = new Map<string, BlogAuthorItem>();
-      for (const a of serverCmsCache.authors) byId.set(a.id, a);
-      for (const a of data.authors) byId.set(a.id, a);
-      serverCmsCache.authors = Array.from(byId.values());
-    }
-    if (Array.isArray(data.media) && data.media.length > 0) {
-      const byId = new Map<string, MediaLibraryItem>();
-      for (const m of serverCmsCache.media) byId.set(m.id, m);
-      for (const m of data.media) byId.set(m.id, m);
-      serverCmsCache.media = Array.from(byId.values());
-    }
-    if (data.settings) {
-      serverCmsCache.settings = data.settings;
-    }
+
     emitServerCmsChange();
   } catch {
     // Not signed in or offline
   }
+}
+
+async function persistBlogToSupabaseDirect(
+  blog: CmsBlogPost,
+  alreadyPersistedByServer?: boolean
+): Promise<boolean> {
+  if (alreadyPersistedByServer) {
+    setSupabaseCmsReady(true);
+    return true;
+  }
+  const { data: sbSession } = await supabase.auth.getSession();
+  if (!sbSession.session?.access_token) return false;
+
+  const { error } = await supabase.from('cms_posts').upsert(
+    {
+      id: blog.id,
+      slug: blog.slug,
+      status: blog.status,
+      data: blog,
+      updated_at: blog.updatedAt || new Date().toISOString(),
+      updated_by: sbSession.session.user?.email || 'admin',
+    },
+    { onConflict: 'id' }
+  );
+  if (!error) {
+    setSupabaseCmsReady(true);
+    return true;
+  }
+  if (isMissingSupabaseCmsTableError(error)) {
+    setSupabaseCmsReady(false);
+    return false;
+  }
+  throw new Error(`Supabase CMS save failed: ${error.message}`);
+}
+
+async function deleteBlogFromSupabaseDirect(
+  id: string,
+  alreadyDeletedByServer?: boolean
+): Promise<void> {
+  if (alreadyDeletedByServer) {
+    setSupabaseCmsReady(true);
+    return;
+  }
+  const { data: sbSession } = await supabase.auth.getSession();
+  if (!sbSession.session?.access_token) return;
+
+  const { error } = await supabase.from('cms_posts').delete().eq('id', id);
+  if (!error) {
+    setSupabaseCmsReady(true);
+    return;
+  }
+  if (isMissingSupabaseCmsTableError(error)) {
+    setSupabaseCmsReady(false);
+    return;
+  }
+  throw new Error(`Supabase CMS delete failed: ${error.message}`);
+}
+
+async function persistMetaToSupabaseDirect(
+  key: 'categories' | 'authors' | 'media' | 'settings',
+  data: unknown,
+  alreadyPersistedByServer?: boolean
+): Promise<boolean> {
+  if (alreadyPersistedByServer) {
+    setSupabaseCmsReady(true);
+    return true;
+  }
+  const { data: sbSession } = await supabase.auth.getSession();
+  if (!sbSession.session?.access_token) return false;
+
+  const payload =
+    key === 'authors' && Array.isArray(data)
+      ? sanitizeAuthorsForPublicMeta(data as BlogAuthorItem[])
+      : data;
+
+  const { error } = await supabase.from('cms_meta').upsert(
+    {
+      key,
+      data: payload,
+      updated_at: new Date().toISOString(),
+      updated_by: sbSession.session.user?.email || 'admin',
+    },
+    { onConflict: 'key' }
+  );
+  if (!error) {
+    setSupabaseCmsReady(true);
+    return true;
+  }
+  if (isMissingSupabaseCmsTableError(error)) {
+    setSupabaseCmsReady(false);
+    return false;
+  }
+  throw new Error(`Supabase CMS ${key} save failed: ${error.message}`);
 }
 
 export function mapDefaultArticleToCms(item: BlogArticleItem): CmsBlogPost {
@@ -747,6 +980,7 @@ export async function saveBlogPostToFirestore(input: SaveBlogInput): Promise<str
 
   const serverBody = (await serverRes.json().catch(() => ({}))) as {
     blog?: CmsBlogPost;
+    supabasePersisted?: boolean;
     error?: string;
   };
   if (!serverRes.ok || !serverBody.blog) {
@@ -758,6 +992,8 @@ export async function saveBlogPostToFirestore(input: SaveBlogInput): Promise<str
     ...serverCmsCache.blogs.filter((b) => b.id !== serverBody.blog!.id),
   ];
   emitServerCmsChange();
+
+  await persistBlogToSupabaseDirect(serverBody.blog, serverBody.supabasePersisted);
 
   // 2. Persist permanently to Cloud Firestore whenever owner Google session is active
   const fbUser = auth.currentUser;
@@ -803,6 +1039,7 @@ export async function updateBlogStatus(
   });
   const body = (await res.json().catch(() => ({}))) as {
     blog?: CmsBlogPost;
+    supabasePersisted?: boolean;
     error?: string;
   };
   if (!res.ok || !body.blog) {
@@ -814,6 +1051,8 @@ export async function updateBlogStatus(
     ...serverCmsCache.blogs.filter((b) => b.id !== body.blog!.id),
   ];
   emitServerCmsChange();
+
+  await persistBlogToSupabaseDirect(body.blog, body.supabasePersisted);
 
   if (auth.currentUser) {
     try {
@@ -847,13 +1086,18 @@ export async function deleteBlogPost(id: string): Promise<void> {
     method: 'DELETE',
     headers: { Authorization: session.authHeader },
   });
+  const deleteBody = (await res.json().catch(() => ({}))) as {
+    supabasePersisted?: boolean;
+    error?: string;
+  };
   if (!res.ok) {
-    const body = (await res.json().catch(() => ({}))) as { error?: string };
-    throw new Error(body.error || 'Unable to delete blog post.');
+    throw new Error(deleteBody.error || 'Unable to delete blog post.');
   }
 
   serverCmsCache.blogs = serverCmsCache.blogs.filter((b) => b.id !== id && b.slug !== id);
   emitServerCmsChange();
+
+  await deleteBlogFromSupabaseDirect(id, deleteBody.supabasePersisted);
 
   if (auth.currentUser) {
     try {
@@ -930,6 +1174,7 @@ export async function saveCategory(
   });
   const body = (await res.json().catch(() => ({}))) as {
     category?: BlogCategoryItem;
+    supabasePersisted?: boolean;
     error?: string;
   };
   if (!res.ok || !body.category) {
@@ -941,6 +1186,12 @@ export async function saveCategory(
     ...serverCmsCache.categories.filter((c) => c.id !== body.category!.id),
   ];
   emitServerCmsChange();
+
+  await persistMetaToSupabaseDirect(
+    'categories',
+    serverCmsCache.categories,
+    body.supabasePersisted
+  );
 
   if (auth.currentUser) {
     try {
@@ -977,12 +1228,21 @@ export async function deleteCategory(id: string): Promise<void> {
     method: 'DELETE',
     headers: { Authorization: session.authHeader },
   });
+  const deleteBody = (await res.json().catch(() => ({}))) as {
+    supabasePersisted?: boolean;
+    error?: string;
+  };
   if (!res.ok) {
-    const body = (await res.json().catch(() => ({}))) as { error?: string };
-    throw new Error(body.error || 'Unable to delete category.');
+    throw new Error(deleteBody.error || 'Unable to delete category.');
   }
   serverCmsCache.categories = serverCmsCache.categories.filter((c) => c.id !== id);
   emitServerCmsChange();
+
+  await persistMetaToSupabaseDirect(
+    'categories',
+    serverCmsCache.categories,
+    deleteBody.supabasePersisted
+  );
 
   if (auth.currentUser) {
     try {
@@ -1061,6 +1321,7 @@ export async function saveAuthor(input: {
   });
   const body = (await res.json().catch(() => ({}))) as {
     author?: BlogAuthorItem;
+    supabasePersisted?: boolean;
     error?: string;
   };
   if (!res.ok || !body.author) {
@@ -1072,6 +1333,12 @@ export async function saveAuthor(input: {
     ...serverCmsCache.authors.filter((a) => a.id !== body.author!.id),
   ];
   emitServerCmsChange();
+
+  await persistMetaToSupabaseDirect(
+    'authors',
+    serverCmsCache.authors,
+    body.supabasePersisted
+  );
 
   if (auth.currentUser) {
     try {
@@ -1107,12 +1374,21 @@ export async function deleteAuthor(id: string): Promise<void> {
     method: 'DELETE',
     headers: { Authorization: session.authHeader },
   });
+  const deleteBody = (await res.json().catch(() => ({}))) as {
+    supabasePersisted?: boolean;
+    error?: string;
+  };
   if (!res.ok) {
-    const body = (await res.json().catch(() => ({}))) as { error?: string };
-    throw new Error(body.error || 'Unable to delete author.');
+    throw new Error(deleteBody.error || 'Unable to delete author.');
   }
   serverCmsCache.authors = serverCmsCache.authors.filter((a) => a.id !== id);
   emitServerCmsChange();
+
+  await persistMetaToSupabaseDirect(
+    'authors',
+    serverCmsCache.authors,
+    deleteBody.supabasePersisted
+  );
 
   if (auth.currentUser) {
     try {
@@ -1332,13 +1608,14 @@ export async function uploadCmsMediaFile(
 
   const uploadBody = (await uploadRes.json().catch(() => ({}))) as {
     item?: MediaLibraryItem;
+    supabasePersisted?: boolean;
     error?: string;
   };
   if (!uploadRes.ok || !uploadBody.item) {
     throw new Error(uploadBody.error || 'Image upload failed.');
   }
 
-  // Prefer permanent durable URL (Firebase Storage download URL, or inline compressed Data URL under Firestore limits)
+  // Prefer permanent durable URL (Firebase Storage download URL, or inline compressed Data URL under cloud limits)
   let durableUrl = prepared.dataUrl.length <= 225_000 ? prepared.dataUrl : uploadBody.item.url;
 
   const fbUser = auth.currentUser;
@@ -1392,6 +1669,15 @@ export async function uploadCmsMediaFile(
     ...serverCmsCache.media.filter((m) => m.id !== savedItem.id),
   ];
   emitServerCmsChange();
+
+  const durableMediaList = serverCmsCache.media.filter(
+    (m) => m.url && !m.url.startsWith('/cms-uploads/')
+  );
+  await persistMetaToSupabaseDirect(
+    'media',
+    durableMediaList,
+    Boolean(uploadBody.supabasePersisted && durableUrl === uploadBody.item.url)
+  );
   return savedItem;
 }
 
@@ -1419,6 +1705,7 @@ export async function addMediaUrlEntry(
   });
   const body = (await res.json().catch(() => ({}))) as {
     item?: MediaLibraryItem;
+    supabasePersisted?: boolean;
     error?: string;
   };
   if (!res.ok || !body.item) {
@@ -1430,6 +1717,12 @@ export async function addMediaUrlEntry(
     ...serverCmsCache.media.filter((m) => m.id !== body.item!.id),
   ];
   emitServerCmsChange();
+
+  await persistMetaToSupabaseDirect(
+    'media',
+    serverCmsCache.media.filter((m) => m.url && !m.url.startsWith('/cms-uploads/')),
+    body.supabasePersisted
+  );
 
   if (auth.currentUser) {
     try {
@@ -1456,13 +1749,22 @@ export async function deleteMediaItem(id: string): Promise<void> {
     method: 'DELETE',
     headers: { Authorization: session.authHeader },
   });
+  const deleteBody = (await res.json().catch(() => ({}))) as {
+    supabasePersisted?: boolean;
+    error?: string;
+  };
   if (!res.ok) {
-    const body = (await res.json().catch(() => ({}))) as { error?: string };
-    throw new Error(body.error || 'Unable to delete media item.');
+    throw new Error(deleteBody.error || 'Unable to delete media item.');
   }
 
   serverCmsCache.media = serverCmsCache.media.filter((m) => m.id !== id);
   emitServerCmsChange();
+
+  await persistMetaToSupabaseDirect(
+    'media',
+    serverCmsCache.media.filter((m) => m.url && !m.url.startsWith('/cms-uploads/')),
+    deleteBody.supabasePersisted
+  );
 
   if (auth.currentUser) {
     try {
@@ -1556,6 +1858,7 @@ export async function saveCmsSettings(settings: CmsSettingsDoc): Promise<void> {
   });
   const body = (await res.json().catch(() => ({}))) as {
     settings?: CmsSettingsDoc;
+    supabasePersisted?: boolean;
     error?: string;
   };
   if (!res.ok || !body.settings) {
@@ -1564,6 +1867,8 @@ export async function saveCmsSettings(settings: CmsSettingsDoc): Promise<void> {
 
   serverCmsCache.settings = body.settings;
   emitServerCmsChange();
+
+  await persistMetaToSupabaseDirect('settings', body.settings, body.supabasePersisted);
 
   if (auth.currentUser) {
     try {
@@ -1675,6 +1980,88 @@ export async function syncLocalCmsToFirestore(): Promise<{ syncedBlogs: number }
   }
 
   return { syncedBlogs };
+}
+
+export async function syncLocalCmsToSupabase(): Promise<{
+  ready: boolean;
+  syncedBlogs: number;
+}> {
+  const { data: sbSession } = await supabase.auth.getSession();
+  if (!sbSession.session?.access_token) {
+    return { ready: supabaseCmsReadyState === true, syncedBlogs: 0 };
+  }
+
+  const { data: existingRows, error: checkErr } = await supabase
+    .from('cms_posts')
+    .select('id,updated_at');
+
+  if (checkErr) {
+    if (isMissingSupabaseCmsTableError(checkErr)) {
+      setSupabaseCmsReady(false);
+    }
+    return { ready: false, syncedBlogs: 0 };
+  }
+
+  setSupabaseCmsReady(true);
+  await hydrateAdminServerCms();
+
+  const existingMap = new Map<string, number>();
+  for (const r of existingRows || []) {
+    const ms = typeof r.updated_at === 'string' ? Date.parse(r.updated_at) || 0 : 0;
+    if (r.id) existingMap.set(String(r.id), ms);
+  }
+
+  const localBackup = readLocalCmsBackup();
+  const candidates = new Map<string, CmsBlogPost>();
+  for (const b of localBackup.blogs || []) {
+    if (b?.id) candidates.set(b.id, b);
+  }
+  for (const b of serverCmsCache.blogs) {
+    if (b?.id) candidates.set(b.id, b);
+  }
+
+  let syncedBlogs = 0;
+  for (const blog of candidates.values()) {
+    const cleanId = (blog.slug || blog.id || '').replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 128);
+    if (!cleanId) continue;
+    const localTs = getBlogVersionTimestamp(blog);
+    const remoteTs = existingMap.get(cleanId);
+    if (remoteTs !== undefined && remoteTs >= localTs) continue;
+
+    try {
+      await persistBlogToSupabaseDirect(blog, false);
+      syncedBlogs += 1;
+    } catch {
+      // Non-fatal individual sync retry on next save
+    }
+  }
+
+  if (serverCmsCache.categories.length > 0) {
+    await persistMetaToSupabaseDirect('categories', serverCmsCache.categories, false).catch(() => {});
+  }
+  if (serverCmsCache.authors.length > 0) {
+    await persistMetaToSupabaseDirect('authors', serverCmsCache.authors, false).catch(() => {});
+  }
+  if (serverCmsCache.media.length > 0) {
+    const durableMedia = serverCmsCache.media.filter(
+      (m) => m.url && !m.url.startsWith('/cms-uploads/')
+    );
+    if (durableMedia.length > 0) {
+      await persistMetaToSupabaseDirect('media', durableMedia, false).catch(() => {});
+    }
+  }
+  if (serverCmsCache.settings) {
+    await persistMetaToSupabaseDirect('settings', serverCmsCache.settings, false).catch(() => {});
+  }
+
+  return { ready: true, syncedBlogs };
+}
+
+export async function recheckSupabaseCmsReady(): Promise<boolean> {
+  const result = await syncLocalCmsToSupabase();
+  if (result.ready) return true;
+  await hydratePublicServerCms(true);
+  return supabaseCmsReadyState === true;
 }
 
 export async function checkSlugExistsInFirestore(slug: string): Promise<boolean> {

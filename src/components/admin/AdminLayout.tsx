@@ -3,7 +3,11 @@ import {
   AlertTriangle,
   ArrowLeft,
   BookOpen,
+  Check,
+  CheckCircle2,
   Cloud,
+  Copy,
+  Database,
   ExternalLink,
   Eye,
   EyeOff,
@@ -17,6 +21,7 @@ import {
   Menu,
   PenSquare,
   Plus,
+  RefreshCw,
   Settings,
   ShieldCheck,
   UserPlus,
@@ -30,12 +35,92 @@ import {
   isApprovedSupabaseAdmin,
   isPrimaryAdminEmail,
 } from '../../firebase';
-import { syncLocalCmsToFirestore } from '../../services/cmsService';
+import {
+  getSupabaseCmsReady,
+  recheckSupabaseCmsReady,
+  subscribeSupabaseCmsReady,
+  syncLocalCmsToFirestore,
+  syncLocalCmsToSupabase,
+} from '../../services/cmsService';
 import { supabase } from '../../lib/supabase';
 import { UNIVERSITY_INFO } from '../../data/cuolData';
 import type { AdminRouteSection } from '../../types/cms';
 
 type AuthPanelMode = 'login' | 'signin' | 'forgot';
+
+const FIREBASE_AUTH_SETTINGS_URL =
+  'https://console.firebase.google.com/project/methodical-composite-qlcf1/authentication/settings';
+const SUPABASE_SQL_EDITOR_URL =
+  'https://supabase.com/dashboard/project/alczjjbvtiepelkttarr/sql/new';
+const PREAUTHORIZED_ADMIN_URL =
+  'https://ais-pre-4nkv3lio53vk3cptn6xtyk-937816062486.asia-northeast1.run.app/admin/';
+
+const SUPABASE_CMS_SQL = `CREATE TABLE IF NOT EXISTS public.cms_posts (
+  id TEXT PRIMARY KEY,
+  slug TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('published', 'draft', 'pending_review', 'scheduled')),
+  data JSONB NOT NULL DEFAULT '{}'::jsonb,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_by TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_cms_posts_status ON public.cms_posts (status);
+CREATE INDEX IF NOT EXISTS idx_cms_posts_slug ON public.cms_posts (slug);
+CREATE INDEX IF NOT EXISTS idx_cms_posts_updated_at_desc ON public.cms_posts (updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS public.cms_meta (
+  key TEXT PRIMARY KEY CHECK (key IN ('categories', 'authors', 'media', 'settings')),
+  data JSONB NOT NULL DEFAULT '{}'::jsonb,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_by TEXT
+);
+
+ALTER TABLE public.cms_posts ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.cms_meta ENABLE ROW LEVEL SECURITY;
+
+CREATE OR REPLACE FUNCTION public.is_cu_cms_admin()
+RETURNS BOOLEAN
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = public
+AS $$
+  SELECT COALESCE(
+    lower(coalesce(auth.jwt()->>'email', '')) IN (
+      'mrvidhya11@gmail.com',
+      'vidyasagarchaurasiya38@gmail.com',
+      'vidyasagar.chaurasiya38@gmail.com'
+    )
+    OR (
+      coalesce((auth.jwt()->'app_metadata'->>'approved_by_owner')::boolean, false) = true
+      AND coalesce(auth.jwt()->'app_metadata'->>'role', '') = 'cms_admin'
+    ),
+    false
+  );
+$$;
+
+REVOKE ALL ON FUNCTION public.is_cu_cms_admin() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.is_cu_cms_admin() TO anon, authenticated;
+GRANT USAGE ON SCHEMA public TO anon, authenticated;
+GRANT SELECT ON TABLE public.cms_posts, public.cms_meta TO anon;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.cms_posts, public.cms_meta TO authenticated;
+
+DROP POLICY IF EXISTS "cms_posts_read_published_or_admin" ON public.cms_posts;
+CREATE POLICY "cms_posts_read_published_or_admin" ON public.cms_posts FOR SELECT TO anon, authenticated USING (status = 'published' OR public.is_cu_cms_admin());
+DROP POLICY IF EXISTS "cms_posts_admin_insert" ON public.cms_posts;
+CREATE POLICY "cms_posts_admin_insert" ON public.cms_posts FOR INSERT TO authenticated WITH CHECK (public.is_cu_cms_admin());
+DROP POLICY IF EXISTS "cms_posts_admin_update" ON public.cms_posts;
+CREATE POLICY "cms_posts_admin_update" ON public.cms_posts FOR UPDATE TO authenticated USING (public.is_cu_cms_admin()) WITH CHECK (public.is_cu_cms_admin());
+DROP POLICY IF EXISTS "cms_posts_admin_delete" ON public.cms_posts;
+CREATE POLICY "cms_posts_admin_delete" ON public.cms_posts FOR DELETE TO authenticated USING (public.is_cu_cms_admin());
+
+DROP POLICY IF EXISTS "cms_meta_read_public_or_admin" ON public.cms_meta;
+CREATE POLICY "cms_meta_read_public_or_admin" ON public.cms_meta FOR SELECT TO anon, authenticated USING (key IN ('categories', 'authors', 'settings') OR public.is_cu_cms_admin());
+DROP POLICY IF EXISTS "cms_meta_admin_insert" ON public.cms_meta;
+CREATE POLICY "cms_meta_admin_insert" ON public.cms_meta FOR INSERT TO authenticated WITH CHECK (public.is_cu_cms_admin());
+DROP POLICY IF EXISTS "cms_meta_admin_update" ON public.cms_meta;
+CREATE POLICY "cms_meta_admin_update" ON public.cms_meta FOR UPDATE TO authenticated USING (public.is_cu_cms_admin()) WITH CHECK (public.is_cu_cms_admin());
+DROP POLICY IF EXISTS "cms_meta_admin_delete" ON public.cms_meta;
+CREATE POLICY "cms_meta_admin_delete" ON public.cms_meta FOR DELETE TO authenticated USING (public.is_cu_cms_admin());`;
 
 function getAlternateGmailVariant(email: string): string | null {
   const clean = email.trim().toLowerCase();
@@ -109,10 +194,30 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
 
   const [authError, setAuthError] = useState('');
   const [googlePopupBlocked, setGooglePopupBlocked] = useState(false);
+  const [unauthorizedHost, setUnauthorizedHost] = useState('');
   const [authInfo, setAuthInfo] = useState('');
   const [submittingAuth, setSubmittingAuth] = useState(false);
   const [cloudSyncNotice, setCloudSyncNotice] = useState('');
   const [cloudSyncError, setCloudSyncError] = useState('');
+  const [supabaseCmsReady, setSupabaseCmsReady] = useState<boolean | null>(() =>
+    getSupabaseCmsReady()
+  );
+  const [copiedItem, setCopiedItem] = useState<'domain' | 'sql' | null>(null);
+  const [showSqlHelper, setShowSqlHelper] = useState(false);
+  const [checkingSupabase, setCheckingSupabase] = useState(false);
+
+  const currentHostname =
+    typeof window !== 'undefined' ? window.location.hostname : 'chandigarhadmission.online';
+
+  useEffect(() => {
+    return subscribeSupabaseCmsReady(setSupabaseCmsReady);
+  }, []);
+
+  useEffect(() => {
+    if (hasSupabaseAuth) {
+      void syncLocalCmsToSupabase();
+    }
+  }, [hasSupabaseAuth]);
 
   useEffect(() => {
     void getRedirectResult(auth)
@@ -131,10 +236,49 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
       });
   }, []);
 
+  const copyHelperText = async (text: string, kind: 'domain' | 'sql') => {
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      const textarea = document.createElement('textarea');
+      textarea.value = text;
+      textarea.style.position = 'fixed';
+      textarea.style.opacity = '0';
+      document.body.appendChild(textarea);
+      textarea.select();
+      document.execCommand('copy');
+      document.body.removeChild(textarea);
+    }
+    setCopiedItem(kind);
+    window.setTimeout(() => setCopiedItem((prev) => (prev === kind ? null : prev)), 2500);
+  };
+
+  const handleRecheckSupabase = async () => {
+    setCheckingSupabase(true);
+    setCloudSyncError('');
+    try {
+      const ready = await recheckSupabaseCmsReady();
+      if (ready) {
+        setCloudSyncNotice(
+          'Supabase Postgres CMS is connected! All blog posts, images, and settings now save permanently.'
+        );
+        setShowSqlHelper(false);
+      } else {
+        setCloudSyncError(
+          'Supabase CMS tables are not created yet. Click "Copy CMS SQL", paste it in Supabase SQL Editor, click Run, and then click "Verify Database".'
+        );
+        setShowSqlHelper(true);
+      }
+    } finally {
+      setCheckingSupabase(false);
+    }
+  };
+
   const switchMode = (nextMode: AuthPanelMode) => {
     setMode(nextMode);
     setAuthError('');
     setGooglePopupBlocked(false);
+    setUnauthorizedHost('');
     setAuthInfo('');
     setOtpSent(false);
     setOtpCode('');
@@ -197,6 +341,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
     setCloudSyncError('');
     setCloudSyncNotice('');
     setGooglePopupBlocked(false);
+    setUnauthorizedHost('');
     setAuthInfo('');
     setSubmittingAuth(true);
     try {
@@ -212,7 +357,8 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
       const msg = err instanceof Error ? err.message : 'Google sign-in failed.';
       if (code === 'auth/unauthorized-domain' || msg.includes('auth/unauthorized-domain')) {
         const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
-        const domainErr = `Domain "${host}" is not authorized in Firebase Authentication. Add "${host}" under Authorized domains.`;
+        setUnauthorizedHost(host);
+        const domainErr = `Domain "${host}" is not authorized in Firebase Authentication yet. Add "${host}" under Authorized domains OR enable Email-only Supabase CMS below.`;
         setAuthError(domainErr);
         setCloudSyncError(domainErr);
       } else if (code === 'auth/popup-closed-by-user' || msg.includes('popup-closed-by-user')) {
@@ -599,8 +745,42 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
             ) : (
               <>
                 {authError && (
-                  <div className="rounded-lg bg-red-50 border border-red-200 p-3 text-xs text-[#d01d21] space-y-2">
+                  <div className="rounded-lg bg-red-50 border border-red-200 p-3 text-xs text-[#d01d21] space-y-2.5">
                     <p>{authError}</p>
+                    {unauthorizedHost && (
+                      <div className="flex flex-wrap gap-2 pt-0.5">
+                        <button
+                          type="button"
+                          onClick={() => void copyHelperText(unauthorizedHost, 'domain')}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded bg-white border border-red-200 text-[#991b1b] font-semibold hover:bg-red-100 cursor-pointer"
+                        >
+                          {copiedItem === 'domain' ? (
+                            <Check className="w-3.5 h-3.5 text-emerald-600" />
+                          ) : (
+                            <Copy className="w-3.5 h-3.5" />
+                          )}
+                          <span>
+                            {copiedItem === 'domain'
+                              ? 'Domain Copied!'
+                              : `Copy "${unauthorizedHost}"`}
+                          </span>
+                        </button>
+                        <a
+                          href={FIREBASE_AUTH_SETTINGS_URL}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded bg-white border border-red-200 text-[#991b1b] font-semibold hover:bg-red-100"
+                        >
+                          <ExternalLink className="w-3.5 h-3.5" />
+                          <span>Firebase Authorized Domains</span>
+                        </a>
+                      </div>
+                    )}
+                    {unauthorizedHost && (
+                      <p className="text-[11px] text-gray-700 font-medium">
+                        Tip: You can sign in directly with Email &amp; Password below right now.
+                      </p>
+                    )}
                     {googlePopupBlocked && (
                       <a
                         href="/admin/login"
@@ -1028,56 +1208,174 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
         </header>
 
         <main className="flex-1 p-4 sm:p-6 lg:px-7 lg:py-6 max-w-[1440px] w-full mx-auto space-y-5">
-          {!hasFirebaseAuth && hasSupabaseAuth && (
-            <div className="rounded-xl border border-amber-300 bg-amber-50 p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-              <div className="flex items-start gap-3">
-                <AlertTriangle className="w-5 h-5 text-amber-700 shrink-0 mt-0.5" />
-                <div className="space-y-1 text-xs sm:text-sm text-amber-950">
-                  <p className="font-bold">
-                    Temporary Session Storage Active — Connect Google Cloud Sync to Save Blogs Permanently
-                  </p>
-                  <p className="text-amber-900">
-                    You signed in via Email &amp; Password only. New blog posts saved right now are
-                    stored in temporary server memory &amp; browser backup, which can clear after
-                    container restarts. Connect your owner Google session once to persist all blogs
-                    &amp; images permanently in Cloud Firestore.
-                  </p>
-                  {cloudSyncError && (
-                    <p className="text-xs font-semibold text-[#b91c1c] pt-1">{cloudSyncError}</p>
+          {hasSupabaseAuth && !hasFirebaseAuth && supabaseCmsReady === true && (
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50/90 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              <div className="flex items-center gap-2.5 text-xs sm:text-sm text-emerald-950">
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                <span>
+                  <strong className="font-semibold">Permanent Database Active (Supabase Postgres)</strong>
+                  {' — '}All blogs, uploaded images, categories, and settings save permanently.
+                </span>
+              </div>
+              <button
+                type="button"
+                disabled={submittingAuth}
+                onClick={handleGoogleSignIn}
+                className="text-xs font-semibold text-emerald-800 hover:text-emerald-950 underline cursor-pointer shrink-0 text-left sm:text-right"
+              >
+                {submittingAuth ? 'Connecting...' : 'Also link Google Cloud Sync (Optional)'}
+              </button>
+            </div>
+          )}
+
+          {hasSupabaseAuth && !hasFirebaseAuth && supabaseCmsReady !== true && (
+            <div className="rounded-xl border border-amber-300 bg-amber-50 p-4 space-y-3">
+              <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-3">
+                <div className="flex items-start gap-3">
+                  <AlertTriangle className="w-5 h-5 text-amber-700 shrink-0 mt-0.5" />
+                  <div className="space-y-1 text-xs sm:text-sm text-amber-950">
+                    <p className="font-bold">
+                      Temporary Session Storage Active — Enable Permanent Cloud Storage (1-Time Setup)
+                    </p>
+                    <p className="text-amber-900">
+                      You signed in via Email &amp; Password only. Enable permanent saving either by
+                      connecting Google Cloud Sync (Cloud Firestore) OR activating Supabase Postgres
+                      CMS tables so Email-only logins save forever on{' '}
+                      <span className="font-semibold">{currentHostname}</span>.
+                    </p>
+                    {cloudSyncError && (
+                      <div className="mt-2 rounded-lg bg-red-50 border border-red-200 px-3 py-2 text-xs text-[#b91c1c] font-semibold space-y-2">
+                        <p>{cloudSyncError}</p>
+                        {unauthorizedHost && (
+                          <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                            <button
+                              type="button"
+                              onClick={() => void copyHelperText(unauthorizedHost, 'domain')}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded bg-white border border-red-200 text-[#991b1b] font-semibold hover:bg-red-100 cursor-pointer"
+                            >
+                              {copiedItem === 'domain' ? (
+                                <Check className="w-3.5 h-3.5 text-emerald-600" />
+                              ) : (
+                                <Copy className="w-3.5 h-3.5" />
+                              )}
+                              <span>
+                                {copiedItem === 'domain'
+                                  ? 'Copied!'
+                                  : `Copy "${unauthorizedHost}"`}
+                              </span>
+                            </button>
+                            <a
+                              href={FIREBASE_AUTH_SETTINGS_URL}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded bg-white border border-red-200 text-[#991b1b] font-semibold hover:bg-red-100"
+                            >
+                              <ExternalLink className="w-3.5 h-3.5" />
+                              <span>Add in Firebase Authorized Domains</span>
+                            </a>
+                            <a
+                              href={PREAUTHORIZED_ADMIN_URL}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded bg-white border border-gray-300 text-gray-800 font-semibold hover:bg-gray-50"
+                            >
+                              <ExternalLink className="w-3.5 h-3.5" />
+                              <span>Open Pre-Authorized Admin URL</span>
+                            </a>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    disabled={submittingAuth}
+                    onClick={handleGoogleSignIn}
+                    className="px-4 py-2 rounded-lg bg-[#d01d21] hover:bg-[#b2171b] text-white text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                  >
+                    <Cloud className="w-4 h-4" />
+                    <span>{submittingAuth ? 'Connecting...' : 'Connect Google Cloud Sync'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowSqlHelper((prev) => !prev)}
+                    className="px-3.5 py-2 rounded-lg border border-amber-400 bg-white hover:bg-amber-100 text-amber-950 text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Database className="w-4 h-4 text-amber-700" />
+                    <span>Save via Supabase SQL (Email Only)</span>
+                  </button>
+                  {googlePopupBlocked && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={handleGoogleRedirectSignIn}
+                        className="px-3 py-2 rounded-lg border border-amber-400 bg-white text-amber-900 text-xs font-semibold hover:bg-amber-100 cursor-pointer"
+                      >
+                        Try Redirect Sign-In
+                      </button>
+                      <a
+                        href="/admin/"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="px-3 py-2 rounded-lg border border-amber-400 bg-white text-amber-900 text-xs font-semibold hover:bg-amber-100 inline-flex items-center gap-1"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" />
+                        <span>New Tab</span>
+                      </a>
+                    </>
                   )}
                 </div>
               </div>
-              <div className="flex flex-wrap items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  disabled={submittingAuth}
-                  onClick={handleGoogleSignIn}
-                  className="px-4 py-2 rounded-lg bg-[#d01d21] hover:bg-[#b2171b] text-white text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
-                >
-                  <Cloud className="w-4 h-4" />
-                  <span>{submittingAuth ? 'Connecting...' : 'Connect Google Cloud Sync'}</span>
-                </button>
-                {googlePopupBlocked && (
-                  <>
+
+              {(showSqlHelper || Boolean(unauthorizedHost)) && (
+                <div className="rounded-lg bg-white border border-amber-200 p-3.5 space-y-2.5 text-xs text-gray-800">
+                  <p className="font-semibold text-gray-900">
+                    No Google login needed — activate permanent Supabase Postgres blog storage in 20 seconds:
+                  </p>
+                  <ol className="list-decimal list-inside space-y-1 text-gray-700">
+                    <li>Click <strong>Copy CMS SQL</strong> below.</li>
+                    <li>Open <strong>Supabase SQL Editor</strong>, paste, and click <strong>Run</strong>.</li>
+                    <li>Come back and click <strong>Verify Database</strong> — Email logins will sync permanently forever.</li>
+                  </ol>
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
                     <button
                       type="button"
-                      onClick={handleGoogleRedirectSignIn}
-                      className="px-3 py-2 rounded-lg border border-amber-400 bg-white text-amber-900 text-xs font-semibold hover:bg-amber-100 cursor-pointer"
+                      onClick={() => void copyHelperText(SUPABASE_CMS_SQL, 'sql')}
+                      className="px-3 py-1.5 rounded-md bg-gray-900 hover:bg-black text-white font-semibold inline-flex items-center gap-1.5 cursor-pointer"
                     >
-                      Try Redirect Sign-In
+                      {copiedItem === 'sql' ? (
+                        <Check className="w-3.5 h-3.5 text-emerald-400" />
+                      ) : (
+                        <Copy className="w-3.5 h-3.5" />
+                      )}
+                      <span>{copiedItem === 'sql' ? 'CMS SQL Copied!' : 'Copy CMS SQL'}</span>
                     </button>
                     <a
-                      href="/admin/"
+                      href={SUPABASE_SQL_EDITOR_URL}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="px-3 py-2 rounded-lg border border-amber-400 bg-white text-amber-900 text-xs font-semibold hover:bg-amber-100 inline-flex items-center gap-1"
+                      className="px-3 py-1.5 rounded-md border border-gray-300 bg-white hover:bg-gray-50 text-gray-900 font-semibold inline-flex items-center gap-1.5"
                     >
                       <ExternalLink className="w-3.5 h-3.5" />
-                      <span>New Tab</span>
+                      <span>Open Supabase SQL Editor</span>
                     </a>
-                  </>
-                )}
-              </div>
+                    <button
+                      type="button"
+                      disabled={checkingSupabase}
+                      onClick={() => void handleRecheckSupabase()}
+                      className="px-3 py-1.5 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                    >
+                      <RefreshCw
+                        className={`w-3.5 h-3.5 ${checkingSupabase ? 'animate-spin' : ''}`}
+                      />
+                      <span>{checkingSupabase ? 'Checking...' : 'Verify Database'}</span>
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
